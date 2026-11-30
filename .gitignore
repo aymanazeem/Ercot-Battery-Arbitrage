@@ -1,9 +1,16 @@
 # secrets
 .env
 
-# local notes
+# private working notes and local agent files
 PLAN.md
 PROGRESS.md
+AGENTS.md
+AGENTS.override.md
+PLANS.md
+.codex/
+.agents/
+.cursor/
+.local/
 
 # ignore data files, keep the empty folders
 data/**
