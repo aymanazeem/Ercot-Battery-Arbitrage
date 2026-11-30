@@ -1,0 +1,41 @@
+# Lint and test every pull request, every push to main, and on demand.
+#
+# The tests run offline on synthetic and fixture data, so they need no API key and no network.
+
+name: checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # A new push to a pull request replaces its older run; every other run has a group of its own.
+  group: checks-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    # Standard GitHub-hosted runners are free for public repositories; larger runners are billed.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest and newest Python versions the pinned packages install on. 3.14 is missing
+        # because gridstatus 0.36.0 needs lxml 5, which has no Python 3.14 wheels for Linux.
+        python-version: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: python -m pip install -e ".[dev]"
+      - run: python -m ruff check .
+      - run: python -m pytest
