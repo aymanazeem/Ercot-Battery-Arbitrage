@@ -26,9 +26,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The oldest and newest Python versions the pinned packages install on. 3.14 is missing
-        # because gridstatus 0.36.0 needs lxml 5, which has no Python 3.14 wheels for Linux.
-        python-version: ["3.11", "3.13"]
+        # The oldest and newest Python versions the project supports.
+        python-version: ["3.12", "3.14"]
     steps:
       - uses: actions/checkout@v7
         with:

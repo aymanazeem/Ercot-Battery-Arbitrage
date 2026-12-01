@@ -1,6 +1,7 @@
 """Tests for the config loader and the project scaffold."""
 
 import tomllib
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -36,10 +37,40 @@ def test_load_config_returns_populated_typed_objects():
     assert cfg.market.market.primary_settlement_point == "HB_HUBAVG"
     assert {r.name for r in cfg.market.regimes} == {"pre2022", "swcap5000", "rtcb"}
 
-    assert cfg.data.window.backtest_start.year == 2025
+    window = cfg.data.window
+    assert window.data_start <= window.backtest_start <= window.backtest_end <= window.data_end
+    assert window.backtest_start.year == 2025
 
     assert cfg.model.features.price_lag_days == [1, 2, 3, 7]
     assert isinstance(cfg.model.seed, int)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("data_start: 2024-01-01", "data_start: 2025-02-01"),
+        ("data_end: 2025-11-30", "data_end: 2025-06-30"),
+        ("backtest_end: 2025-11-30", "backtest_end: 2024-12-31"),
+    ],
+    ids=["data starts after the backtest", "data ends before the backtest", "backtest ends first"],
+)
+def test_a_misordered_window_is_rejected(tmp_path, old, new):
+    for name in _CONFIG_FILES:
+        (tmp_path / name).write_text((_REPO_ROOT / "config" / name).read_text())
+
+    data = tmp_path / "data.yaml"
+    data.write_text(data.read_text().replace(old, new))
+
+    with pytest.raises(ValidationError, match="must sit inside the data window"):
+        load_config(tmp_path)
+
+
+def test_window_span_defaults_to_the_data_window_and_takes_narrower_days():
+    window = load_config().data.window
+    # an open span is the whole configured window, so a refresh never pulls a stray recent day
+    assert window.span() == (window.data_start, window.data_end)
+    narrowed = (date(2024, 6, 1), date(2024, 6, 24))
+    assert window.span(*narrowed) == narrowed
 
 
 def test_corrupting_a_key_raises_a_validation_error(tmp_path):

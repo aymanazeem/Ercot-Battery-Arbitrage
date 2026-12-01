@@ -6,7 +6,7 @@ from datetime import date
 from pathlib import Path
 
 import yaml
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, model_validator
 
 # config.py lives at src/ercot_bess, so the repo root is two parents up
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -65,8 +65,24 @@ class Paths(_Strict):
 
 
 class Window(_Strict):
+    data_start: date
+    data_end: date
     backtest_start: date
     backtest_end: date
+
+    @model_validator(mode="after")
+    def _ordered(self) -> Window:
+        if not self.data_start <= self.backtest_start <= self.backtest_end <= self.data_end:
+            raise ValueError(
+                f"the backtest window {self.backtest_start} to {self.backtest_end} must sit "
+                f"inside the data window {self.data_start} to {self.data_end}, each start on or "
+                "before its end"
+            )
+        return self
+
+    def span(self, start: date | None = None, end: date | None = None) -> tuple[date, date]:
+        """The days to download, the data window unless a caller narrows it."""
+        return start or self.data_start, end or self.data_end
 
 
 class ErcotSource(_Strict):

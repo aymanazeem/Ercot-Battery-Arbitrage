@@ -1,11 +1,11 @@
-"""The daily pipeline, the scheduled job that refreshes every artifact end to end.
+"""The end to end pipeline run behind make refresh.
 
-It ingests each source and then rebuilds the processed tables, the feature matrix, the
-forecasts, and the backtest, in that order. Each ingestion source is wrapped on its own so a
-single outage is logged and skipped while the rest of the run proceeds. The raw layer is never
-overwritten, so it keeps the partitions a skipped source pulled on earlier days, and the
-downstream tables still build from history. This is the orchestration layer, the run functions in each module
-do the work.
+It ingests each source for the data window in data.yaml and then rebuilds the processed tables,
+the feature matrix, the forecasts, and the backtest, in that order. Only the stretch from the first
+to the last day missing from the raw layer is downloaded. Each source is wrapped on its own so a
+single outage is logged and skipped while the rest of the run proceeds, and the downstream tables
+still build from the raw partitions pulled earlier. This is the orchestration layer, the run
+functions in each module do the work.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from __future__ import annotations
 import argparse
 import logging
 from collections.abc import Callable, Mapping
-from datetime import date, timedelta
+from datetime import date
 from pathlib import Path
 
 import pandas as pd
@@ -51,24 +51,7 @@ _FETCHERS: dict[str, Fetcher] = {
 # caught per source so one failure skips that source rather than the whole run
 FETCH_ERRORS = (requests.exceptions.RequestException, RuntimeError)
 
-# the hosted feeds settle by the next day, so the window ends a day or two before today and a
-# short lookback re-pulls the last day in case a late correction landed since the prior run
-_FIELD_LATENCY_DAYS = 2
-_REFRESH_LOOKBACK_DAYS = 1
-
 log = logging.getLogger("ercot_bess.pipeline")
-
-
-def resolve_window(
-    start: date | None, end: date | None, *, today: date | None = None
-) -> tuple[date, date]:
-    """Fill in a start and end that respect field latency when the caller leaves them open."""
-    today = today if today is not None else date.today()
-    if end is None:
-        end = today - timedelta(days=_FIELD_LATENCY_DAYS)
-    if start is None:
-        start = end - timedelta(days=_REFRESH_LOOKBACK_DAYS)
-    return start, end
 
 
 def ingest_sources(
@@ -128,7 +111,7 @@ def main(argv: list[str] | None = None) -> None:
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     cfg = load_config()
-    start, end = resolve_window(args.start, args.end)
+    start, end = cfg.data.window.span(args.start, args.end)
     log.info("pipeline start for window %s to %s", start, end)
     skipped = run_pipeline(
         cfg,

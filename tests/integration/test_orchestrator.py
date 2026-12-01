@@ -1,4 +1,4 @@
-"""Integration tests for the orchestrator, the daily pipeline end to end with no network.
+"""Integration tests for the orchestrator, the whole pipeline end to end with no network.
 
 Synthetic per day fetchers write raw partitions through the real raw store, then the pipeline
 builds the processed tables, the feature matrix, the forecasts, and the backtest. A second test

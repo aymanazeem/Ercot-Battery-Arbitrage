@@ -7,12 +7,13 @@ name = "ercot-bess"
 version = "0.1.0"
 description = "ERCOT market intelligence and battery arbitrage platform"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 dependencies = [
     "pandas==2.3.3",
+    "numpy==2.5.5",
     "pyarrow==24.0.0",
-    "gridstatus==0.36.0",
     "requests==2.34.2",
+    "truststore==0.10.5",
     "pydantic==2.13.4",
     "pyyaml==6.0.3",
     "scikit-learn==1.9.0",
@@ -21,7 +22,6 @@ dependencies = [
     "fastapi==0.139.0",
     "uvicorn==0.50.2",
     "streamlit==1.59.0",
-    "xarray==2026.4.0",
 ]
 
 [project.optional-dependencies]
@@ -46,10 +46,10 @@ markers = [
     "forecast: forecasting and walk forward evaluation",
     "optimise: battery arbitrage optimiser",
     "backtest: backtest engine",
-    "api: api and scheduled pipeline",
+    "api: api and end to end pipeline",
     "dashboard: dashboard",
 ]
 
 [tool.ruff]
 line-length = 100
-target-version = "py311"
+target-version = "py312"

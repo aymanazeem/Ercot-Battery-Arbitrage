@@ -184,11 +184,16 @@ these is stated plainly so the numbers are read for what they are.
 
 ## Setup
 
+You need Python 3.12 to 3.14. A Mac ships an older `python3`, so install a newer one first, for
+example with `brew install python@3.13` or `uv python install 3.13`. On a Mac, LightGBM also needs
+the OpenMP runtime, which `brew install libomp` provides.
+
 ```
-make setup
+make setup                    # or choose the interpreter: make setup PYTHON=python3.13
 ```
 
-This creates a local environment and installs the pinned dependencies. Then copy `.env.example` to
+This creates a local environment in `.venv` and installs the pinned dependencies. If your default
+`python3` is outside 3.12 to 3.14, `make setup` stops and says so. Then copy `.env.example` to
 `.env` and add a gridstatus.io API key, which the data collection step needs.
 
 ## Seeing it run
@@ -210,6 +215,12 @@ make features     # build the model input table
 make forecast     # train the models and forecast prices
 make backtest     # run the arbitrage backtest
 ```
+
+`make ingest` downloads every source for the data window in `config/data.yaml`, 1 January 2024 to
+30 November 2025. It downloads only the stretch from the first to the last day missing on disk, so a
+second run downloads nothing. Pass `ARGS` to narrow it, for example
+`make ingest ARGS="--source ercot_spp_da --start 2025-01-01 --end 2025-01-31"`. `make help` lists
+every target.
 
 ## The dashboard
 
@@ -257,12 +268,13 @@ be changed in one place.
 
 ## Refreshing the data
 
-`make refresh` runs the whole pipeline end to end from the local machine. It downloads the latest
-data, rebuilds every table, and writes the refreshed results in place. It needs the gridstatus.io key
-from the setup step, and the raw history the pipeline builds on stays on the machine that runs it.
+`make refresh` runs the whole pipeline end to end from the local machine. It downloads raw days
+missing from the data window in `config/data.yaml` in the same way as `make ingest`, rebuilds every
+table, and writes the results in place. It needs the gridstatus.io key from the setup step, and the
+raw data stays on the machine that runs it.
 
 ## Continuous integration
 
-Every push and pull request runs the lint and the full test suite on GitHub Actions. The suite uses
-synthetic and fixture data, so it needs no API keys and no network, which makes it a fast and
-reproducible check that the whole pipeline still works.
+Every pull request and every push to `main` runs the lint and the full test suite on GitHub Actions,
+on Python 3.12 and 3.14. The tests use synthetic and fixture data, so they need no API key and no
+network, which makes them a fast and reproducible check that the whole pipeline still works.
