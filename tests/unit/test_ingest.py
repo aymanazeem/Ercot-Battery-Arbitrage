@@ -7,12 +7,13 @@ import pytest
 
 from ercot_bess.config import load_config
 from ercot_bess.ingest import weather
-from ercot_bess.ingest.gridstatus_io import API_KEY_ENV, require_key
+from ercot_bess.ingest.gridstatus_io import API_KEY_ENV, latest_before_deadline, require_key
 from ercot_bess.ingest.raw_store import (
     RETRIEVED_AT,
     add_retrieved_at,
     cache_days,
     date_range,
+    local_day_bounds,
     partition_path,
 )
 
@@ -29,6 +30,32 @@ def test_date_range_is_inclusive_of_both_ends():
 def test_date_range_rejects_backwards_window():
     with pytest.raises(ValueError):
         date_range(date(2024, 1, 3), date(2024, 1, 1))
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "first", "after_last"),
+    [
+        # a winter day in Texas runs from 06:00 UTC, a summer day from 05:00 UTC
+        (date(2024, 1, 1), date(2024, 1, 1), "2024-01-01T06:00Z", "2024-01-02T06:00Z"),
+        (date(2024, 7, 1), date(2024, 7, 2), "2024-07-01T05:00Z", "2024-07-03T05:00Z"),
+        # the spring clock change day has 23 hours and the autumn one 25
+        (date(2024, 3, 10), date(2024, 3, 10), "2024-03-10T06:00Z", "2024-03-11T05:00Z"),
+        (date(2024, 11, 3), date(2024, 11, 3), "2024-11-03T05:00Z", "2024-11-04T06:00Z"),
+    ],
+)
+def test_local_day_bounds_follow_daylight_saving(start, end, first, after_last):
+    bounds = local_day_bounds(start, end, "America/Chicago")
+    assert bounds == (pd.Timestamp(first), pd.Timestamp(after_last))
+
+
+def test_local_day_bounds_reject_a_backwards_window():
+    with pytest.raises(ValueError):
+        local_day_bounds(date(2024, 1, 2), date(2024, 1, 1), "America/Chicago")
+
+
+def test_the_publish_filter_names_the_configured_bid_deadline():
+    deadline = load_config().market.market.day_ahead_bid_deadline
+    assert latest_before_deadline(deadline) == "latest_before:-1 day@10:00:00"
 
 
 def test_partition_path_is_dated_and_dataset_scoped(tmp_path):

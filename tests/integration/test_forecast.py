@@ -1,10 +1,12 @@
 """Integration tests for the forecast, the model matrix on disk through to the results tables."""
 
+from datetime import date
+
 import numpy as np
 import pandas as pd
 import pytest
 
-from ercot_bess.config import load_config
+from ercot_bess.config import Window, load_config
 from ercot_bess.features.build import write_features
 from ercot_bess.features.schema import (
     DAY_OF_WEEK,
@@ -84,6 +86,13 @@ def repo(tmp_path):
     cfg.model.calibration.min_train_days = 35
     cfg.model.calibration.window_days = 35
     cfg.model.calibration.recalibrate_every_days = 1
+    # the matrix starts on 8 January after the lag warm up, so 12 February has 35 days before it
+    cfg.data.window = Window(
+        data_start=date(2024, 1, 1),
+        data_end=date(2024, 2, 19),
+        backtest_start=date(2024, 2, 12),
+        backtest_end=date(2024, 2, 19),
+    )
     write_features(_matrix(50, 0), tmp_path / cfg.data.paths.features)
     return tmp_path, cfg
 

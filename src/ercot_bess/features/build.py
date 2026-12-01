@@ -15,8 +15,10 @@ from pandas.tseries.holiday import USFederalHolidayCalendar
 
 from ..config import Config
 from ..validate.build import read_processed
+from ..validate.clean import bid_deadline_utc
 from ..validate.schema import INTERVAL as PROCESSED_INTERVAL
 from ..validate.schema import PRICE as PROCESSED_PRICE
+from ..validate.schema import PUBLISH as PROCESSED_PUBLISH
 from ..validate.schema import SETTLEMENT_POINT as PROCESSED_SP
 from .schema import (
     DA_DEMAND_FORECAST,
@@ -127,11 +129,32 @@ def _add_calendar(matrix: pd.DataFrame) -> pd.DataFrame:
     return matrix
 
 
-def _add_exogenous(matrix: pd.DataFrame, load: pd.DataFrame, weather: pd.DataFrame) -> pd.DataFrame:
-    """Attach the pre close exogenous forecasts on the delivery hour timestamp.
+def check_publish_times(table: pd.DataFrame, name: str, cfg: Config) -> None:
+    """Raise unless every forecast in the table was published by its day-ahead bid deadline.
 
-    The day ahead demand forecast and the temperature forecast are values for the delivery
-    day that are published before day ahead close, so they are exogenous inputs not leaks.
+    The forecasts carry delivery day timestamps, so their interval says nothing about when they
+    were known. Their publish time does, so this is the check that no input came from after
+    the deadline.
+    """
+    market = cfg.market.market
+    deadline = bid_deadline_utc(
+        table[PROCESSED_INTERVAL], market.timezone_display, market.day_ahead_bid_deadline
+    )
+    published = table[PROCESSED_PUBLISH]
+    late = published.isna() | (published > deadline)
+    if late.any():
+        first = table.loc[late, PROCESSED_INTERVAL].min()
+        raise LeakageError(
+            f"{int(late.sum())} {name} rows were published after the bid deadline for their "
+            f"delivery day or carry no publish time, the first for {first}"
+        )
+
+
+def _add_exogenous(matrix: pd.DataFrame, load: pd.DataFrame, weather: pd.DataFrame) -> pd.DataFrame:
+    """Attach the exogenous forecasts on the delivery hour timestamp.
+
+    The load forecast and the temperature forecast are values for the delivery day that were
+    published by the bid deadline, so they are inputs a bidder had, not leaks.
     """
     demand = load[[PROCESSED_INTERVAL, DA_DEMAND_FORECAST]].rename(
         columns={PROCESSED_INTERVAL: INTERVAL}
@@ -145,18 +168,23 @@ def build_model_matrix(
 ) -> pd.DataFrame:
     """Assemble the day ahead model matrix for the primary hub, one row per delivery hour.
 
-    Warm up rows that lack a full set of lags are dropped, and so is any day that is not a
-    full set of hourly deliveries. So the result has no nulls and a whole number of days.
+    Only days with exactly 24 hourly prices become rows, so the 23 and 25 hour clock change
+    days stay out, though their prices still feed later days' lags. Warm up rows that lack a
+    full set of lags are dropped, and so is any day left short of 24 rows by a missing input.
+    So the result has no nulls and a whole number of days.
     """
     model = cfg.model
+    hours_per_day = model.forecast.horizon_hours
+    check_publish_times(load, "load forecast", cfg)
+    check_publish_times(weather, "temperature forecast", cfg)
     hub = _hub_frame(da_prices, cfg)
-    matrix = _add_price_lags(hub.copy(), hub, model.features.price_lag_days)
+    full_day = hub.groupby(DELIVERY_DATE)[INTERVAL].transform("size") == hours_per_day
+    matrix = _add_price_lags(hub[full_day].copy(), hub, model.features.price_lag_days)
     matrix = _add_calendar(matrix)
     matrix = _add_exogenous(matrix, load, weather)
 
     features = feature_names(model)
     matrix = matrix.dropna(subset=[*features, TARGET])
-    hours_per_day = model.forecast.horizon_hours
     sizes = matrix.groupby(DELIVERY_DATE)[INTERVAL].transform("size")
     matrix = matrix[sizes == hours_per_day]
     matrix = matrix.sort_values(INTERVAL, kind="stable").reset_index(drop=True)
@@ -166,10 +194,9 @@ def build_model_matrix(
 def check_no_leakage(matrix: pd.DataFrame, cfg: Config) -> None:
     """Assert the matrix carries exactly the allowed pre close features and no leaks.
 
-    A simple check on source timestamps would wrongly reject the exogenous forecasts, because
-    they carry delivery day timestamps even though they are known before close. So the guard is
-    an allowlist of column names instead. It raises on any column outside the allowed set and on
-    any known realised series, and passes only on the exact feature list from the config.
+    check_publish_times covers when each exogenous value was known. This guard covers which
+    columns reach the models: it raises on any column outside the allowed set and on any known
+    realised series, and passes only on the exact feature list from the config.
     """
     allowed = set(feature_names(cfg.model))
     present = set(matrix.columns) - set(META_COLUMNS) - {TARGET}

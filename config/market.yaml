@@ -1,6 +1,11 @@
 market:
   timezone_display: America/Chicago
   primary_settlement_point: HB_HUBAVG
+  # day-ahead bids and offers are due by 10:00 local time on the day before delivery, so a
+  # forecast for a delivery day may only use what was published by then. source: ERCOT,
+  # Day-Ahead Market Operations training (2026), "QSEs provide Day-Ahead Market inputs by 10:00"
+  # https://www.ercot.com/files/docs/2025/08/22/2026_08-Day-Ahead-Market-Operations.pdf
+  day_ahead_bid_deadline: "10:00:00"
 
 # offer cap regimes, a null bound means open ended
 # rows are tagged by regime so a backtest never blends the three distributions

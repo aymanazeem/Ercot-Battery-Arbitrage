@@ -13,8 +13,15 @@ from pathlib import Path
 import pandas as pd
 
 from ..config import Config, Regime
-from ..ingest.raw_store import RETRIEVED_AT
-from .clean import assign_regime, sort_and_dedup, spacing_gaps, to_utc
+from ..ingest.raw_store import local_day_bounds
+from .clean import (
+    assign_regime,
+    bid_deadline_utc,
+    latest_by_deadline,
+    sort_and_dedup,
+    spacing_gaps,
+    to_utc,
+)
 from .schema import (
     DA_DEMAND_FORECAST,
     DA_PRICES_SCHEMA,
@@ -22,6 +29,7 @@ from .schema import (
     LOAD_SCHEMA,
     NAME_TO_SCHEMA,
     PRICE,
+    PUBLISH,
     REGIME,
     RT_PRICES_SCHEMA,
     SETTLEMENT_POINT,
@@ -33,16 +41,28 @@ from .schema import (
 HOURLY = pd.Timedelta(1, "h")
 QUARTER_HOURLY = pd.Timedelta(15, "min")
 
+# the interval spacing of each processed table, used to check it covers the data window
+_SPACING = {"da_prices": HOURLY, "rt_prices": QUARTER_HOURLY, "load": HOURLY, "weather": HOURLY}
+
 # the hosted column names the clean tables are built from
 _HOSTED_INTERVAL = "interval_start_utc"
 _HOSTED_LOCATION = "location"
 _HOSTED_PRICE = "spp"
 _HOSTED_PUBLISH = "publish_time_utc"
-# the hosted day ahead market load forecast column for the whole system
+# the hosted load forecast column for the whole system
 _DEMAND_FORECAST_COLUMN = "system_total"
 
-# hosted temperature columns that are not a weather zone temperature reading
-_WEATHER_META = {"interval_start_utc", "interval_end_utc", "publish_time_utc", RETRIEVED_AT}
+# ERCOT's eight weather zones, the hosted temperature columns that are averaged
+_WEATHER_ZONES = [
+    "coast",
+    "east",
+    "far_west",
+    "north",
+    "north_central",
+    "south_central",
+    "southern",
+    "west",
+]
 
 
 def _build_prices(raw: pd.DataFrame, cfg: Config, schema: dict[str, str]) -> pd.DataFrame:
@@ -72,21 +92,36 @@ def build_rt_prices(raw: pd.DataFrame, cfg: Config) -> pd.DataFrame:
     return _build_prices(raw, cfg, RT_PRICES_SCHEMA)
 
 
-def build_load(raw: pd.DataFrame, cfg: Config) -> pd.DataFrame:
-    """Clean hourly day ahead demand forecast for the whole ERCOT system.
+def _publish_times(raw: pd.DataFrame) -> pd.Series:
+    """The raw publish time column, or all missing when a source carries none."""
+    if _HOSTED_PUBLISH in raw.columns:
+        return to_utc(raw[_HOSTED_PUBLISH])
+    return pd.Series(pd.NaT, index=raw.index, dtype="datetime64[ns, UTC]")
 
-    This is ERCOT's own day ahead market system load forecast, the exogenous demand signal
-    published before day ahead close. The table carries the forecast alone, since the model
-    uses no realised load and a realised load series would be future data if it leaked in.
+
+def _known_by_deadline(frame: pd.DataFrame, cfg: Config) -> pd.DataFrame:
+    market = cfg.market.market
+    return latest_by_deadline(
+        frame, INTERVAL, PUBLISH, market.timezone_display, market.day_ahead_bid_deadline
+    )
+
+
+def build_load(raw: pd.DataFrame, cfg: Config) -> pd.DataFrame:
+    """Clean hourly ERCOT system load forecast as it stood at the day-ahead bid deadline.
+
+    ERCOT republishes its seven-day load forecast every hour. For each delivery hour this keeps
+    the latest version published by the bid deadline on the day before, so the model sees only
+    what a bidder could have seen. The table carries the forecast alone, since the model uses no
+    realised load and a realised load series would be future data if it leaked in.
     """
     frame = pd.DataFrame(
         {
             INTERVAL: to_utc(raw[_HOSTED_INTERVAL]),
+            PUBLISH: _publish_times(raw),
             DA_DEMAND_FORECAST: pd.to_numeric(raw[_DEMAND_FORECAST_COLUMN], errors="coerce"),
         }
     )
-    frame = sort_and_dedup(frame, [INTERVAL])
-    return enforce_schema(frame, LOAD_SCHEMA)
+    return enforce_schema(_known_by_deadline(frame, cfg), LOAD_SCHEMA)
 
 
 def _fahrenheit_to_celsius(temp_f: pd.Series) -> pd.Series:
@@ -94,36 +129,55 @@ def _fahrenheit_to_celsius(temp_f: pd.Series) -> pd.Series:
 
 
 def build_weather(raw: pd.DataFrame, cfg: Config) -> pd.DataFrame:
-    """Clean hourly ERCOT wide temperature averaged across the weather zones.
+    """Clean hourly ERCOT wide temperature forecast as it stood at the day-ahead bid deadline.
 
     ERCOT publishes weather zone temperature in fahrenheit, so it is converted to celsius.
     The zones are combined with an equal weight mean since no zone weights are configured.
-    The feed reforecasts each interval many times, so only forecasts published before the
-    delivery day are kept and the most recent of those is used, which keeps the temperature
-    knowable day ahead and stops a later revision of the realised weather leaking backwards.
+    Each daily file forecasts the hours around it, so every interval appears in many files.
+    Only files published by the bid deadline on the day before delivery are kept, and the most
+    recent of those is used, so a later revision or the realised weather cannot leak backwards.
     """
-    display_tz = cfg.market.market.timezone_display
-    zone_columns = [column for column in raw.columns if column not in _WEATHER_META]
-    zones = raw[zone_columns].apply(pd.to_numeric, errors="coerce")
-    interval = to_utc(raw[_HOSTED_INTERVAL])
-    if _HOSTED_PUBLISH in raw.columns:
-        publish = to_utc(raw[_HOSTED_PUBLISH])
-    else:
-        publish = pd.Series(pd.NaT, index=raw.index, dtype="datetime64[ns, UTC]")
+    zones = raw[_WEATHER_ZONES].apply(pd.to_numeric, errors="coerce")
     frame = pd.DataFrame(
         {
-            INTERVAL: interval,
-            "publish": publish,
+            INTERVAL: to_utc(raw[_HOSTED_INTERVAL]),
+            PUBLISH: _publish_times(raw),
             TEMP: _fahrenheit_to_celsius(zones.mean(axis=1)),
         }
     )
-    delivery_midnight = frame[INTERVAL].dt.tz_convert(display_tz).dt.normalize().dt.tz_convert("UTC")
-    known_day_ahead = frame["publish"].isna() | (frame["publish"] <= delivery_midnight)
-    frame = frame[known_day_ahead]
-    # among the forecasts published before the delivery day keep the most recent one
-    frame = frame.sort_values("publish", kind="stable")
-    frame = sort_and_dedup(frame, [INTERVAL], keep="last")
-    return enforce_schema(frame, WEATHER_SCHEMA)
+    return enforce_schema(_known_by_deadline(frame, cfg), WEATHER_SCHEMA)
+
+
+def in_window(frame: pd.DataFrame, cfg: Config) -> pd.DataFrame:
+    """Keep the rows whose local delivery day falls inside the data window."""
+    window = cfg.data.window
+    day = frame[INTERVAL].dt.tz_convert(cfg.market.market.timezone_display).dt.date
+    inside = (day >= window.data_start) & (day <= window.data_end)
+    return frame[inside].reset_index(drop=True)
+
+
+def check_coverage(frame: pd.DataFrame, name: str, cfg: Config) -> None:
+    """Raise unless the table holds every interval of the data window, with no gaps.
+
+    This stops a partial download from replacing a complete table.
+    """
+    window = cfg.data.window
+    tz = cfg.market.market.timezone_display
+    spacing = _SPACING[name]
+    first, after_last = local_day_bounds(window.data_start, window.data_end, tz)
+    expected = (first, after_last - spacing)
+    found = (frame[INTERVAL].min(), frame[INTERVAL].max()) if len(frame) else (None, None)
+    groups = frame.groupby(SETTLEMENT_POINT) if SETTLEMENT_POINT in frame.columns else [(name, frame)]
+    gaps = sum(spacing_gaps(group[INTERVAL], spacing) for _, group in groups)
+    if found != expected or gaps:
+        raise ValueError(
+            f"{name} runs from {found[0]} to {found[1]} with {gaps} gaps, but the data window "
+            f"{window.data_start} to {window.data_end} needs {expected[0]} to {expected[1]} "
+            "with none. "
+            "Ingest the missing days before building; if their raw partitions already exist "
+            "but are short, download them again with make ingest "
+            'ARGS="--force --start <first day> --end <last day>".'
+        )
 
 
 def read_raw(raw_root: Path, dataset: str) -> pd.DataFrame:
@@ -181,17 +235,27 @@ def _price_stats(
     return stats
 
 
-def _series_stats(frame: pd.DataFrame, column: str) -> dict:
+def _forecast_stats(frame: pd.DataFrame, column: str, cfg: Config) -> dict:
+    """Counts, gaps and range, plus how long before the bid deadline the forecasts were published."""
+    market = cfg.market.market
+    deadline = bid_deadline_utc(
+        frame[INTERVAL], market.timezone_display, market.day_ahead_bid_deadline
+    )
+    hours_early = (deadline - frame[PUBLISH]).dt.total_seconds() / 3600.0
     return {
         "rows": int(len(frame)),
         "gaps": spacing_gaps(frame[INTERVAL], HOURLY),
         "min": float(frame[column].min()),
         "max": float(frame[column].max()),
+        "hours_published_before_deadline": {
+            "min": float(hours_early.min()),
+            "max": float(hours_early.max()),
+        },
     }
 
 
 def quality_report(tables: dict[str, pd.DataFrame], cfg: Config) -> dict:
-    """Summarise counts, gaps, negative price share, and range by regime for the tables."""
+    """Summarise counts, gaps, negative price share, range by regime, and forecast timing."""
     regimes = _regime_map(cfg)
     return {
         "da_prices": _price_stats(
@@ -200,8 +264,8 @@ def quality_report(tables: dict[str, pd.DataFrame], cfg: Config) -> dict:
         "rt_prices": _price_stats(
             tables["rt_prices"], QUARTER_HOURLY, "offer_cap_rt_usd_per_mwh", regimes
         ),
-        "load": _series_stats(tables["load"], DA_DEMAND_FORECAST),
-        "weather": _series_stats(tables["weather"], TEMP),
+        "load": _forecast_stats(tables["load"], DA_DEMAND_FORECAST, cfg),
+        "weather": _forecast_stats(tables["weather"], TEMP, cfg),
     }
 
 
@@ -214,7 +278,11 @@ def write_report(report: dict, results_root: Path) -> Path:
 
 
 def run_build(cfg: Config, repo_root: Path, *, write: bool = True) -> dict[str, pd.DataFrame]:
-    """Build the four clean tables from raw and optionally write them with a report."""
+    """Build the four clean tables for the data window and optionally write them with a report.
+
+    Every table must cover the whole window before anything is written, so a partial download
+    can never replace a complete table.
+    """
     from ..ingest.ercot import DATASET_DA, DATASET_DEMAND, DATASET_RT
     from ..ingest.weather import DATASET as WEATHER_DATASET
 
@@ -222,12 +290,15 @@ def run_build(cfg: Config, repo_root: Path, *, write: bool = True) -> dict[str, 
     processed_root = repo_root / cfg.data.paths.processed
     results_root = repo_root / cfg.data.paths.results
 
-    tables = {
+    built = {
         "da_prices": build_da_prices(read_raw(raw_root, DATASET_DA), cfg),
         "rt_prices": build_rt_prices(read_raw(raw_root, DATASET_RT), cfg),
         "load": build_load(read_raw(raw_root, DATASET_DEMAND), cfg),
         "weather": build_weather(read_raw(raw_root, WEATHER_DATASET), cfg),
     }
+    tables = {name: in_window(frame, cfg) for name, frame in built.items()}
+    for name, frame in tables.items():
+        check_coverage(frame, name, cfg)
     # building the report also validates interval spacing so it runs even without a write
     report = quality_report(tables, cfg)
     if write:

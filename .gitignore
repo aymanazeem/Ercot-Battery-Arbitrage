@@ -19,6 +19,9 @@ data/**
 # ship the processed prices and the results tables so the dashboard works, keep the rest local
 !data/processed/**
 !data/results/**
+# the gridstatus.io load and weather forecasts stay local, only the prices and results are shared
+data/processed/load.parquet
+data/processed/weather.parquet
 
 # streamlit local secrets, never commit these
 .streamlit/secrets.toml

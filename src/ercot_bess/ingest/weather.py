@@ -1,8 +1,9 @@
-"""Weather ingestion, ERCOT weather zone temperature by default.
+"""Weather ingestion, ERCOT weather zone temperature forecasts by default.
 
-By default this uses ERCOT published weather zone temperature through gridstatus.io, set in
-data.yaml, so no Copernicus account is needed. The ERA5 path is the richer option. It is
-guarded so a missing token fails clearly instead of hanging.
+By default this uses ERCOT's published weather zone temperature forecast through gridstatus.io,
+set in data.yaml, so no Copernicus account is needed. ERCOT publishes one forecast file a day at
+5am, and only the file that stood at the day-ahead bid deadline is downloaded. The ERA5 path is
+the richer option. It is guarded so a missing token fails clearly instead of hanging.
 """
 
 from __future__ import annotations
@@ -13,13 +14,14 @@ from pathlib import Path
 import pandas as pd
 
 from ..config import Config
-from .gridstatus_io import GridStatusClient
-from .raw_store import cache_range
+from .ercot import cache_hosted
+from .gridstatus_io import GridStatusClient, latest_before_deadline
 
 DATASET = "weather"
 SOURCE_ERCOT = "ercot_weather_zone"
 SOURCE_ERA5 = "era5"
 
+# ERCOT's Temperature Forecast by Weather Zone (NP4-722-CD), one file a day
 _HOSTED_TEMPERATURE = "ercot_temperature_forecast_by_weather_zone"
 
 
@@ -57,7 +59,7 @@ def fetch_weather(
     home: Path | None = None,
     now_utc: pd.Timestamp | None = None,
 ) -> pd.DataFrame:
-    """Cache hourly weather zone temperature for the configured weather source."""
+    """Cache hourly weather zone temperature forecasts as they stood at the bid deadline."""
     source = cfg.data.sources.weather.source
     if source == SOURCE_ERA5:
         _require_era5_token(home)
@@ -65,9 +67,9 @@ def fetch_weather(
     if source != SOURCE_ERCOT:
         raise ValueError(f"unknown weather source {source}")
 
-    client = client or GridStatusClient.from_config(cfg)
-
-    def fetch_range(range_start: date, range_end: date) -> pd.DataFrame:
-        return client.query(_HOSTED_TEMPERATURE, range_start, range_end)
-
-    return cache_range(DATASET, start, end, fetch_range, raw_root, force=force, now_utc=now_utc)
+    deadline = cfg.market.market.day_ahead_bid_deadline
+    return cache_hosted(
+        DATASET, _HOSTED_TEMPERATURE, cfg, start, end, raw_root, client,
+        force=force, now_utc=now_utc,
+        publish_time=latest_before_deadline(deadline),
+    )

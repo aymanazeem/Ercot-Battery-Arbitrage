@@ -1,7 +1,7 @@
 """Tests for the config loader and the project scaffold."""
 
 import tomllib
-from datetime import date
+from datetime import date, time
 from pathlib import Path
 
 import pytest
@@ -35,6 +35,7 @@ def test_load_config_returns_populated_typed_objects():
     assert isinstance(cfg.battery.cost.cycle_life_at_80pct_dod, int)
 
     assert cfg.market.market.primary_settlement_point == "HB_HUBAVG"
+    assert cfg.market.market.day_ahead_bid_deadline == time(10, 0)
     assert {r.name for r in cfg.market.regimes} == {"pre2022", "swcap5000", "rtcb"}
 
     window = cfg.data.window
@@ -62,6 +63,17 @@ def test_a_misordered_window_is_rejected(tmp_path, old, new):
     data.write_text(data.read_text().replace(old, new))
 
     with pytest.raises(ValidationError, match="must sit inside the data window"):
+        load_config(tmp_path)
+
+
+def test_a_bid_deadline_inside_the_clock_change_hours_is_rejected(tmp_path):
+    for name in _CONFIG_FILES:
+        (tmp_path / name).write_text((_REPO_ROOT / "config" / name).read_text())
+
+    market = tmp_path / "market.yaml"
+    market.write_text(market.read_text().replace('"10:00:00"', '"01:30:00"'))
+
+    with pytest.raises(ValidationError, match="03:00 or later"):
         load_config(tmp_path)
 
 

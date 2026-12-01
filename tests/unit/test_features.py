@@ -62,11 +62,19 @@ def _da_prices() -> pd.DataFrame:
     return frame
 
 
+def _published_at(utc, hour: float) -> pd.Series:
+    """For each interval, an instant at the given local hour on the day before delivery."""
+    local_day = pd.DatetimeIndex(utc).tz_convert("America/Chicago").normalize().tz_localize(None)
+    published = local_day - pd.Timedelta(1, "D") + pd.Timedelta(hour, "h")
+    return pd.Series(published.tz_localize("America/Chicago").tz_convert("UTC"))
+
+
 def _load() -> pd.DataFrame:
     utc = _local_index().tz_convert("UTC")
     return pd.DataFrame(
         {
             "interval_start_utc": utc,
+            "publish_time_utc": _published_at(utc, 9.5),
             "da_demand_forecast_mw": [41000.0 + ts.hour for ts in utc],
         }
     )
@@ -77,6 +85,7 @@ def _weather() -> pd.DataFrame:
     return pd.DataFrame(
         {
             "interval_start_utc": utc,
+            "publish_time_utc": _published_at(utc, 5.0),
             "temp_c_ercot": [10.0 + 0.1 * ts.hour for ts in utc],
         }
     )
@@ -190,6 +199,32 @@ def test_leakage_guard_fails_when_a_feature_is_missing(matrix):
         check_no_leakage(trimmed, cfg)
 
 
+def test_a_forecast_published_exactly_at_the_bid_deadline_is_allowed():
+    cfg = load_config()
+    load = _load()
+    load["publish_time_utc"] = _published_at(load["interval_start_utc"], 10.0)
+    build_model_matrix(_da_prices(), load, _weather(), cfg)
+
+
+@pytest.mark.parametrize("table", ["load", "weather"])
+def test_a_forecast_published_after_the_bid_deadline_stops_the_build(table):
+    cfg = load_config()
+    load, weather = _load(), _weather()
+    late = load if table == "load" else weather
+    # one delivery hour's forecast arrived at 10:30, half an hour after bids closed
+    late.loc[100, "publish_time_utc"] = _published_at(late["interval_start_utc"], 10.5).iloc[100]
+    with pytest.raises(LeakageError, match="published after the bid deadline"):
+        build_model_matrix(_da_prices(), load, weather, cfg)
+
+
+def test_a_forecast_with_no_publish_time_stops_the_build():
+    cfg = load_config()
+    load = _load()
+    load.loc[5, "publish_time_utc"] = pd.NaT
+    with pytest.raises(LeakageError, match="no publish time"):
+        build_model_matrix(_da_prices(), load, _weather(), cfg)
+
+
 def _dst_inputs():
     # a window spanning the autumn daylight saving change on 2023-11-05
     start = pd.Timestamp("2023-10-29", tz="America/Chicago")
@@ -204,9 +239,18 @@ def _dst_inputs():
             "regime": pd.array(["swcap5000"] * len(utc), dtype="string"),
         }
     )
-    load = pd.DataFrame({"interval_start_utc": utc, "da_demand_forecast_mw": 41000.0})
-    weather = pd.DataFrame({"interval_start_utc": utc, "temp_c_ercot": 10.0})
-    return prices, load, weather
+    return prices, *_flat_forecasts(utc)
+
+
+def _flat_forecasts(utc: pd.DatetimeIndex) -> tuple[pd.DataFrame, pd.DataFrame]:
+    published = _published_at(utc, 9.0)
+    load = pd.DataFrame(
+        {"interval_start_utc": utc, "publish_time_utc": published, "da_demand_forecast_mw": 41000.0}
+    )
+    weather = pd.DataFrame(
+        {"interval_start_utc": utc, "publish_time_utc": published, "temp_c_ercot": 10.0}
+    )
+    return load, weather
 
 
 def test_fall_back_day_does_not_multiply_lag_rows():
@@ -218,6 +262,18 @@ def test_fall_back_day_does_not_multiply_lag_rows():
     # without the one to one dedup it would gain a duplicate hour and be dropped as not full
     day_after = out[out[DELIVERY_DATE] == pd.Timestamp("2023-11-06")]
     assert len(day_after) == 24
+    assert out.groupby(DELIVERY_DATE).size().max() == 24
+
+
+def test_a_fall_back_day_stays_out_even_when_an_input_misses_its_repeated_hour():
+    cfg = load_config()
+    prices, load, weather = _dst_inputs()
+    # the source drops the first 01:00 of the 25 hour day, leaving 24 rows with a forecast
+    repeated = pd.Timestamp("2023-11-05T06:00Z")
+    weather = weather[weather["interval_start_utc"] != repeated]
+    out = build_model_matrix(prices, load, weather, cfg)
+
+    assert pd.Timestamp("2023-11-05") not in set(out[DELIVERY_DATE])
     assert out.groupby(DELIVERY_DATE).size().max() == 24
 
 
@@ -235,9 +291,7 @@ def _spring_inputs():
             "regime": pd.array(["swcap5000"] * len(utc), dtype="string"),
         }
     )
-    load = pd.DataFrame({"interval_start_utc": utc, "da_demand_forecast_mw": 41000.0})
-    weather = pd.DataFrame({"interval_start_utc": utc, "temp_c_ercot": 10.0})
-    return prices, load, weather
+    return prices, *_flat_forecasts(utc)
 
 
 def test_spring_forward_gap_does_not_cascade_into_later_days():

@@ -10,13 +10,17 @@ features:
     - da_demand_forecast_mw
     - temp_c_ercot
 
-# three to four years works best, this is the three year lower bound
+# the cap on the training window. the data window is shorter, so the cap never binds and each
+# forecast trains on every earlier day, about a year at the first backtest day and almost two by
+# the last
 calibration:
   window_days: 1095
   # retrain every delivery day, one means daily
   recalibrate_every_days: 1
-  # need a full year of history before the first forecast, so a full season is always seen
-  min_train_days: 365
+  # the first backtest day must have about a year of history, so every season is in training.
+  # 1 January 2025 has 357 days: 2024 less its first week, which the seven day price lag needs,
+  # and its two clock change days
+  min_train_days: 350
 
 forecast:
   horizon_hours: 24

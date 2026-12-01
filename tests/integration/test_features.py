@@ -54,11 +54,19 @@ def _da_prices() -> pd.DataFrame:
     return frame
 
 
+def _published_the_morning_before(utc: pd.DatetimeIndex) -> pd.DatetimeIndex:
+    """09:00 local on the day before each interval's delivery day, an hour before bids close."""
+    local_day = utc.tz_convert("America/Chicago").normalize().tz_localize(None)
+    morning = local_day - pd.Timedelta(1, "D") + pd.Timedelta(9, "h")
+    return morning.tz_localize("America/Chicago").tz_convert("UTC")
+
+
 def _load() -> pd.DataFrame:
     utc = _local_index().tz_convert("UTC")
     return pd.DataFrame(
         {
             "interval_start_utc": utc,
+            "publish_time_utc": _published_the_morning_before(utc),
             "da_demand_forecast_mw": [41000.0 for _ in utc],
         }
     )
@@ -66,7 +74,13 @@ def _load() -> pd.DataFrame:
 
 def _weather() -> pd.DataFrame:
     utc = _local_index().tz_convert("UTC")
-    return pd.DataFrame({"interval_start_utc": utc, "temp_c_ercot": [10.0 for _ in utc]})
+    return pd.DataFrame(
+        {
+            "interval_start_utc": utc,
+            "publish_time_utc": _published_the_morning_before(utc),
+            "temp_c_ercot": [10.0 for _ in utc],
+        }
+    )
 
 
 @pytest.fixture

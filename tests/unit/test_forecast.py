@@ -1,10 +1,12 @@
 """Tests for the forecasters, the metrics, and the walk forward harness."""
 
+from datetime import date
+
 import numpy as np
 import pandas as pd
 import pytest
 
-from ercot_bess.config import load_config
+from ercot_bess.config import Window, load_config
 from ercot_bess.features.schema import (
     DAY_OF_WEEK,
     DELIVERY_DATE,
@@ -86,11 +88,22 @@ def _matrix(n_days: int = 50, seed: int = 0, noise: float = 1.5) -> pd.DataFrame
     return frame
 
 
-def _small_cfg(min_train: int = 35, window: int = 35, step: int = 1):
+# the synthetic matrix starts on 8 January 2024, after the seven day lag warm up, so 12 February
+# is the first day with 35 days of history before it
+_BACKTEST = (date(2024, 2, 12), date(2024, 2, 19))
+
+
+def _small_cfg(min_train: int = 35, window: int = 35, step: int = 1, backtest=_BACKTEST):
     cfg = load_config()
     cfg.model.calibration.min_train_days = min_train
     cfg.model.calibration.window_days = window
     cfg.model.calibration.recalibrate_every_days = step
+    cfg.data.window = Window(
+        data_start=date(2024, 1, 1),
+        data_end=backtest[1],
+        backtest_start=backtest[0],
+        backtest_end=backtest[1],
+    )
     return cfg
 
 
@@ -148,6 +161,34 @@ def test_walk_forward_folds_are_causal_and_roll_at_the_window():
         assert len(fold.test_days) == 1
         # no training day reaches the day being forecast
         assert max(fold.train_days) < min(fold.test_days)
+
+
+def test_walk_forward_tests_exactly_the_backtest_window():
+    cfg = _small_cfg(min_train=5, window=100, step=1)
+    days = list(pd.date_range("2024-01-01", periods=20, freq="D"))
+    folds = walk_forward_folds(
+        days, cfg.model.calibration, pd.Timestamp("2024-01-10"), pd.Timestamp("2024-01-15")
+    )
+
+    tested = [day for fold in folds for day in fold.test_days]
+    assert tested == list(pd.date_range("2024-01-10", "2024-01-15", freq="D"))
+    # the first forecast trains on every day before the window
+    assert folds[0].train_days == days[:9]
+
+
+def test_walk_forward_refuses_a_window_without_enough_history():
+    cfg = _small_cfg(min_train=10, window=100, step=1)
+    days = list(pd.date_range("2024-01-01", periods=20, freq="D"))
+    with pytest.raises(ValueError, match="min train days"):
+        walk_forward_folds(
+            days, cfg.model.calibration, pd.Timestamp("2024-01-05"), pd.Timestamp("2024-01-15")
+        )
+
+
+def test_evaluate_forecasts_only_the_backtest_window(evaluated):
+    _, _, forecasts, _ = evaluated
+    days = sorted(forecasts[DELIVERY_DATE].unique())
+    assert days == list(pd.date_range(*_BACKTEST, freq="D"))
 
 
 def test_walk_forward_window_expands_on_short_history():

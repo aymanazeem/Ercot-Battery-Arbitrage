@@ -32,7 +32,12 @@ def create_app(cfg: Config | None = None, repo_root: Path | None = None) -> Fast
     primary = market_cfg.primary_settlement_point
     display_tz = market_cfg.timezone_display
 
-    app = FastAPI(title="ERCOT BESS", version="0.1.0")
+    app = FastAPI(
+        title="ERCOT BESS",
+        version="0.1.0",
+        description="ERCOT hub prices, forecasts and battery backtest results. "
+        "Data from Grid Status (https://www.gridstatus.io).",
+    )
 
     @app.exception_handler(ArtifactMissing)
     async def _artifact_missing(_request, exc: ArtifactMissing) -> JSONResponse:
