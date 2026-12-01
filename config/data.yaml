@@ -3,6 +3,8 @@ paths:
   processed: data/processed
   features: data/features
   results: data/results
+  # the README charts, drawn from the processed and results tables by make charts
+  images: docs/images
 
 # the days the pipeline downloads, and the days the backtest scores. both stay in
 # one offer cap regime, and the year of prices before the backtest gives the walk forward enough

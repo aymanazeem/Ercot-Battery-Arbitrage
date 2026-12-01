@@ -7,7 +7,7 @@ PY ?= .venv/bin/python
 .PHONY: help setup test lint \
 	test-config test-ingest test-validate test-features test-forecast test-optimise \
 	test-backtest test-api test-dashboard \
-	ingest build features forecast backtest refresh serve dashboard
+	ingest build features forecast backtest refresh charts serve dashboard
 
 help:
 	@echo "Targets, with the pipeline stages in the order they run:"
@@ -18,6 +18,7 @@ help:
 	@echo "  forecast   run the walk-forward price forecast"
 	@echo "  backtest   run the battery backtest and its summaries"
 	@echo "  refresh    run ingest to backtest end to end"
+	@echo "  charts     redraw the README charts in docs/images from the results tables"
 	@echo "  dashboard  open the dashboard at http://localhost:8501"
 	@echo "  serve      start the read-only API at http://localhost:8000"
 	@echo "  test       run the test suite (test-<stage> runs one part)"
@@ -81,6 +82,9 @@ backtest:
 # download any raw days missing from the configured window, then rebuild every table
 refresh:
 	$(PY) -m ercot_bess.api.orchestrator $(ARGS)
+
+charts:
+	$(PY) -m ercot_bess.dashboard.charts $(ARGS)
 
 serve:
 	$(PY) -m uvicorn ercot_bess.api.app:app $(ARGS)

@@ -68,6 +68,7 @@ class Paths(_Strict):
     processed: str
     features: str
     results: str
+    images: str
 
 
 class Window(_Strict):

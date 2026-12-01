@@ -170,7 +170,7 @@ def by_model_summary(
 ) -> pd.DataFrame:
     """The configured battery driven by each forecast model in turn, per kW year and capture.
 
-    The headline operator uses one model chosen before the backtest. This table shows what every
+    The headline operator uses one fixed model, not the backtest's best. This table shows what every
     model would have earned with the same battery, so a more accurate forecast can be seen to
     earn more, or not, without picking the headline model by its backtest result. Each row also
     carries how often the model found the day's dearest and cheapest hours, as many as the
