@@ -13,27 +13,56 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _ENTRY = _REPO_ROOT / "streamlit_app.py"
 
 
-def _package_modules() -> list[str]:
-    return [name for name in sys.modules if name == "ercot_bess" or name.startswith("ercot_bess.")]
+def _in_package(name: str) -> bool:
+    return name.split(".")[0] == "ercot_bess"
 
 
-def test_each_run_imports_the_package_from_disk(monkeypatch):
-    # the real modules come back when the test ends, so later tests keep their imports
-    for name in _package_modules():
-        monkeypatch.setitem(sys.modules, name, sys.modules[name])
-    stale = types.ModuleType("ercot_bess.stale_example")
-    monkeypatch.setitem(sys.modules, stale.__name__, stale)
-    launched = {}
+@pytest.fixture
+def isolated_package(monkeypatch):
+    """Let a test replace the package's modules, then put the originals back for later tests."""
+    saved = {name: module for name, module in sys.modules.items() if _in_package(name)}
+    monkeypatch.setattr(sys, "path", [*sys.path])
+    yield
+    for name in [name for name in sys.modules if _in_package(name)]:
+        del sys.modules[name]
+    sys.modules.update(saved)
 
-    def record_launch(path: str, run_name: str) -> None:
-        launched.update(path=path, run_name=run_name, left=_package_modules())
 
-    monkeypatch.setattr(runpy, "run_path", record_launch)
-    code = compile(_ENTRY.read_text(), str(_ENTRY), "exec")
-    exec(code, {"__file__": str(_ENTRY), "__name__": "__main__"})
+def _run_entry(monkeypatch, app) -> None:
+    """Run the entry point with the app script swapped for a stand-in."""
+    monkeypatch.setattr(runpy, "run_path", lambda path, run_name: app())
+    exec(compile(_ENTRY.read_text(), str(_ENTRY), "exec"), {"__file__": str(_ENTRY)})
 
-    assert launched == {
-        "path": str(_REPO_ROOT / "src" / "ercot_bess" / "dashboard" / "app.py"),
-        "run_name": "__main__",
-        "left": [],
-    }
+
+def test_a_package_imported_before_a_push_is_replaced_by_the_code_on_disk(
+    isolated_package, monkeypatch
+):
+    # the process imported the package before a push added picked_hours to backtest.build
+    for name in [name for name in sys.modules if _in_package(name)]:
+        del sys.modules[name]
+    sys.modules["ercot_bess"] = types.ModuleType("ercot_bess")
+    sys.modules["ercot_bess.backtest.build"] = types.ModuleType("ercot_bess.backtest.build")
+    found = {}
+
+    def app() -> None:
+        from ercot_bess.backtest.build import picked_hours
+
+        found["picked_hours"] = picked_hours
+
+    _run_entry(monkeypatch, app)
+
+    assert callable(found["picked_hours"])
+
+
+def test_an_unchanged_package_is_not_imported_again(isolated_package, monkeypatch):
+    seen = []
+
+    def app() -> None:
+        import ercot_bess.backtest.build
+
+        seen.append(ercot_bess.backtest.build)
+
+    _run_entry(monkeypatch, app)
+    _run_entry(monkeypatch, app)
+
+    assert seen[0] is seen[1]
