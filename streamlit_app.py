@@ -17,4 +17,11 @@ _SRC = Path(__file__).resolve().parent / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
+# Community Cloud keeps one Python process across pushes, and Streamlit only evicts changed
+# modules for sessions that are open when the files change, so a visitor after a quiet push
+# would get the package as first imported. Dropping it here makes each run import the code on
+# disk; the cached data is keyed on plain values, so it survives the reimport.
+for _name in [name for name in sys.modules if name == "ercot_bess" or name.startswith("ercot_bess.")]:
+    del sys.modules[_name]
+
 runpy.run_path(str(_SRC / "ercot_bess" / "dashboard" / "app.py"), run_name="__main__")
