@@ -13,6 +13,7 @@ import pandas as pd
 
 from ..config import BatteryConfig, Config
 from ..forecast.build import read_forecasts as _read_forecasts_table
+from ..forecast.metrics import hour_picking
 from ..forecast.schema import MODEL, MODEL_LIGHTGBM
 from ..validate.build import read_processed as _read_processed
 from .aggregate import (
@@ -158,6 +159,12 @@ def sensitivity_summary(
     return pd.DataFrame.from_records(records)
 
 
+def picked_hours(battery: BatteryConfig) -> int:
+    """The battery's duration in whole hours, at least one: roughly how many hours a day one
+    full cycle buys in and how many it sells in."""
+    return max(1, round(battery.battery.duration_h))
+
+
 def by_model_summary(
     forecasts: pd.DataFrame, da_prices: pd.DataFrame, cfg: Config
 ) -> pd.DataFrame:
@@ -165,7 +172,9 @@ def by_model_summary(
 
     The headline operator uses one model chosen before the backtest. This table shows what every
     model would have earned with the same battery, so a more accurate forecast can be seen to
-    earn more, or not, without picking the headline model by its backtest result.
+    earn more, or not, without picking the headline model by its backtest result. Each row also
+    carries how often the model found the day's dearest and cheapest hours, as many as the
+    battery's duration, since profit turns on choosing those hours rather than on the average miss.
     """
     records = []
     for model in sorted(forecasts[MODEL].unique()):
@@ -186,7 +195,9 @@ def by_model_summary(
                     else float("nan"),
                 }
             )
-    return pd.DataFrame.from_records(records)
+    earnings = pd.DataFrame.from_records(records)
+    picking = hour_picking(forecasts, hours=picked_hours(cfg.battery))
+    return earnings.merge(picking, on=[SETTLEMENT_POINT, MODEL], how="left", validate="one_to_one")
 
 
 def run_backtest_to_disk(

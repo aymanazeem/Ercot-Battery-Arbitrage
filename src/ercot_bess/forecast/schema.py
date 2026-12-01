@@ -35,6 +35,10 @@ MAE = "mae_usd_per_mwh"
 SMAPE = "smape_pct"
 REL_MAE = "rel_mae_vs_naive"
 
+# how well a forecast finds the hours a battery trades in, see metrics.hour_picking
+DEAREST_FOUND = "dearest_hours_found"
+CHEAPEST_FOUND = "cheapest_hours_found"
+
 # the metrics row that pools every hour so a single number per model is available too
 ALL_HOURS = -1
 

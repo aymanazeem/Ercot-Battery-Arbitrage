@@ -42,6 +42,8 @@ from ercot_bess.features.schema import (
 )
 from ercot_bess.forecast.build import write_forecasts
 from ercot_bess.forecast.schema import (
+    CHEAPEST_FOUND,
+    DEAREST_FOUND,
     FOLD_INDEX,
     MODEL,
     MODEL_LEAR,
@@ -160,6 +162,13 @@ def test_the_by_model_table_backtests_each_model_with_the_same_battery(tmp_path)
         driven = direct[direct[SCENARIO] == SCENARIO_FORECAST_DRIVEN]["profit_usd"].sum()
         assert by_model.loc[model, "capture_rate"] == pytest.approx(driven / ceiling)
     assert by_model.loc[MODEL_LEAR, USD_PER_KW_YEAR] < by_model.loc[MODEL_LIGHTGBM, USD_PER_KW_YEAR]
+    assert len(by_model) == 2
+    assert not by_model[[DEAREST_FOUND, CHEAPEST_FOUND]].isna().any().any()
+    # the backwards forecast takes the cheapest hours for the dearest, so it finds almost none,
+    # while the noisy honest one finds some even near the flat top of the daily curve
+    for column in (DEAREST_FOUND, CHEAPEST_FOUND):
+        assert by_model.loc[MODEL_LEAR, column] < 0.1
+        assert by_model.loc[MODEL_LIGHTGBM, column] > by_model.loc[MODEL_LEAR, column]
 
 
 def test_backtest_table_survives_the_parquet_round_trip(repo):

@@ -1,4 +1,5 @@
-"""Error metrics for the day ahead forecasts, MAE and sMAPE per hour then pooled.
+"""Error metrics for the day ahead forecasts, MAE and sMAPE per hour then pooled, and how well
+each forecast finds the hours a battery trades in.
 
 Errors are measured for each hour of the day first, then pooled. A model that is weak at the
 evening peak but accurate off peak then shows that weakness, instead of hiding it in a single
@@ -11,9 +12,11 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from ..features.schema import HOUR_OF_DAY, REGIME, SETTLEMENT_POINT
+from ..features.schema import DELIVERY_DATE, HOUR_OF_DAY, REGIME, SETTLEMENT_POINT
 from .schema import (
     ALL_HOURS,
+    CHEAPEST_FOUND,
+    DEAREST_FOUND,
     MAE,
     MODEL,
     N_OBS,
@@ -93,3 +96,34 @@ def build_metrics(forecasts: pd.DataFrame) -> pd.DataFrame:
     combined = pd.concat([per_hour, pooled], ignore_index=True)
     combined = _add_rel_mae(combined)
     return enforce_metrics_schema(combined)
+
+
+def _picked(group: pd.DataFrame, column: str, dearest: bool, hours: int) -> pd.Series:
+    """Whether each hour is among its day's dearest, or cheapest, few by the given column.
+
+    The rows arrive sorted by hour, so a tie goes to the earlier hour on every run.
+    """
+    ranks = group.groupby(DELIVERY_DATE)[column].rank(method="first", ascending=not dearest)
+    return ranks <= hours
+
+
+def hour_picking(forecasts: pd.DataFrame, hours: int) -> pd.DataFrame:
+    """How well each model finds the hours a battery trades in, per model and settlement point.
+
+    A battery's profit depends on which hours it sells and buys in more than on the size of the
+    average miss. With hours set to the battery's duration, the dearest hours found is the share
+    of each day's highest real prices, that many of them, which the forecast also ranked among
+    its highest, and the cheapest hours found is the same for the lowest.
+    """
+    ordered = forecasts.sort_values(
+        [MODEL, SETTLEMENT_POINT, DELIVERY_DATE, HOUR_OF_DAY], kind="stable"
+    )
+    records = []
+    for (model, point), group in ordered.groupby([MODEL, SETTLEMENT_POINT], sort=True):
+        record = {MODEL: model, SETTLEMENT_POINT: point}
+        for column, dearest in ((DEAREST_FOUND, True), (CHEAPEST_FOUND, False)):
+            real = _picked(group, REALISED, dearest, hours)
+            found = real & _picked(group, PREDICTED, dearest, hours)
+            record[column] = float(found.sum() / real.sum())
+        records.append(record)
+    return pd.DataFrame.from_records(records)

@@ -22,6 +22,8 @@ from ..config import BatteryConfig
 from ..features.schema import DELIVERY_DATE, HOUR_OF_DAY
 from ..forecast.schema import (
     ALL_HOURS,
+    CHEAPEST_FOUND,
+    DEAREST_FOUND,
     MAE,
     MODEL,
     MODEL_LIGHTGBM,
@@ -276,9 +278,9 @@ def annualised_by_duration(sensitivities: pd.DataFrame, settlement_point: str) -
 
 
 def earnings_by_model(by_model: pd.DataFrame, settlement_point: str) -> pd.DataFrame:
-    """Per kW year profit and capture for each forecast model, the most profitable first."""
+    """Profit, capture and hour picking for each forecast model, the most profitable first."""
     rows = by_model[by_model[SETTLEMENT_POINT] == settlement_point]
-    kept = rows[[MODEL, USD_PER_KW_YEAR, CAPTURE_RATE]]
+    kept = rows[[MODEL, USD_PER_KW_YEAR, CAPTURE_RATE, DEAREST_FOUND, CHEAPEST_FOUND]]
     return kept.sort_values(USD_PER_KW_YEAR, ascending=False, kind="stable").reset_index(drop=True)
 
 
