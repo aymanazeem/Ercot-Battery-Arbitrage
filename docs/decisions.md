@@ -60,7 +60,7 @@ This file records the main choices behind the study: what I decided, what I cons
 - **A wear cost per MWh.** This needs a replacement cost and a cycle life. Published cycle lives for lithium iron phosphate cells run from about 2,500 to 6,250 cycles at 80% depth of discharge (DOE 2022), and pack prices move quickly, so any single figure would be a placeholder.
 - **A yearly budget of 365 cycles shared across days.** It is closer to how warranties count, but it links the days, which a day-by-day schedule cannot do. The daily limit is slightly stricter, since a real operator could save cycles for the best days.
 
-**Evidence.** With the limit, the 2-hour battery averages one cycle a day. Its ceiling falls from $39.48 to $33.72 per kW-year and the LightGBM operator's profit from $27.97 to $25.26, so the capture rate rises from 70.8% to 74.9%. The limit removes $5.76 of the ceiling's profit but only $2.71 of the operator's: second cycles are where the forecast does worst.
+**Evidence.** With the limit, the 2-hour battery averages one cycle a day. Its ceiling falls from $39.48 to $33.72 per kW-year and the LightGBM operator's profit from $27.97 to $25.26, so the capture rate rises from 70.8% to 74.9%. The limit removes $5.76 of the ceiling's profit but only $2.71 of the operator's: the operator turns less than half of what second cycles add into profit, against three quarters overall.
 
 **Trade-offs.** The limit ignores calendar ageing and the slow loss of capacity over a battery's life.
 
@@ -86,7 +86,7 @@ Prices and forecasts pass through the asinh transformation after centring on the
 
 **Trade-offs.** It needs more than 152 days of training for each fit. On 29% of the hourly fits, the LASSO refit reaches the reference code's limit of 2,500 iterations before it has fully settled, because the hourly inputs are highly correlated; I keep the reference limit.
 
-## The operator keeps LightGBM, chosen before the backtest
+## The operator keeps LightGBM rather than the backtest's best model
 
 **Decision.** The headline operator schedules the battery from LightGBM's forecast, the model the project set out to test. A separate table shows what the same battery earns when each forecast drives it.
 

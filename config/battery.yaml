@@ -4,7 +4,6 @@ battery:
   # Economics, 2025 State of the Market Report for the ERCOT Electricity Markets (May 2026)
   duration_h: 2.0
   # source: NREL, Cost Projections for Utility-Scale Battery Storage: 2023 Update (NREL/TP-6A40-85332)
-  # and the 2024 Annual Technology Baseline
   round_trip_efficiency: 0.85
   initial_soc_frac: 0.5
   # one full cycle a day: "most warranties limit the user to one full 100% DOD equivalent cycle per

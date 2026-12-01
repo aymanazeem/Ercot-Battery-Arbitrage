@@ -1,12 +1,15 @@
 [build-system]
-requires = ["setuptools>=68"]
+# 77 is the first release that reads a licence expression
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "ercot-bess"
 version = "0.1.0"
-description = "ERCOT market intelligence and battery arbitrage platform"
+description = "Day-ahead price forecasts and battery arbitrage backtests on ERCOT market data"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
     "pandas==2.3.3",
@@ -28,6 +31,8 @@ dependencies = [
 dev = [
     "pytest==9.1.1",
     "ruff==0.15.20",
+    # draws the README charts, make charts
+    "matplotlib==3.11.2",
     # the fastapi test client needs httpx, this version uses httpx2
     "httpx2==2.5.0",
 ]

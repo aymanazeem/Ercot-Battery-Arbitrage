@@ -1,5 +1,7 @@
 market:
   timezone_display: America/Chicago
+  # the ERCOT Hub Average 345 kV Hub, built from the North, South, Houston and West hubs. source:
+  # ERCOT Nodal Protocols, section 3.5.2.6, https://www.ercot.com/mktrules/nprotocols/current
   primary_settlement_point: HB_HUBAVG
   # day-ahead bids and offers are due by 10:00 local time on the day before delivery, so a
   # forecast for a delivery day may only use what was published by then. source: ERCOT,
@@ -9,6 +11,13 @@ market:
 
 # offer cap regimes, a null bound means open ended
 # rows are tagged by regime so a backtest never blends the three distributions
+# sources: the cap fell from $9,000 to $5,000 on 1 January 2022, ERCOT Board item 4.2 (March 2022)
+# https://www.ercot.com/files/docs/2022/02/28/4.2%20High%20System-Wide%20Offer%20Cap%20%28HCAP%29%20Parameter%20Change.pdf
+# from RTC+B on 5 December 2025 the day-ahead cap is $5,000 and the real-time cap $2,000, ERCOT,
+# Day-Ahead Market Operations training (2025)
+# https://www.ercot.com/files/docs/2025/08/22/2025_10-Day-Ahead-Market-Operations.pdf
+# pre2022 stands for the $9,000 cap in force just before 2022; the lower caps of earlier years are
+# not modelled, since the data start in 2024
 regimes:
   - name: pre2022
     start: null

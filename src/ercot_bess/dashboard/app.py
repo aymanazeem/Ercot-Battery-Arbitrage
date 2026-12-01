@@ -189,8 +189,8 @@ def _render_results(data: DashboardData, cfg: Config, point: str) -> None:
         st.dataframe(by_model)
         hours = picked_hours(cfg.battery)
         st.caption(
-            f"{MODEL_LIGHTGBM} drives the headline operator, chosen before the backtest; the "
-            "other rows show what each forecast would have earned with the same battery. "
+            f"{MODEL_LIGHTGBM} drives the headline operator, the model the project set out to "
+            "test; the other rows show what each forecast would have earned with the same battery. "
             f"dearest hours found is the share of each day's {hours} highest prices that the "
             f"forecast also ranked among its {hours} highest, and cheapest hours found the same "
             f"for the {hours} lowest."
