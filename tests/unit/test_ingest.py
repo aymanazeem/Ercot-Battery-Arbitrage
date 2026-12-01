@@ -7,6 +7,7 @@ import pytest
 
 from ercot_bess.config import load_config
 from ercot_bess.ingest import weather
+from ercot_bess.ingest.gridstatus_io import API_KEY_ENV, require_key
 from ercot_bess.ingest.raw_store import (
     RETRIEVED_AT,
     add_retrieved_at,
@@ -75,6 +76,57 @@ def test_cache_days_skips_existing_and_force_refetches(tmp_path):
     cache_days(*window, force=True, now_utc=_NOW)
     assert calls == [date(2024, 1, 1), date(2024, 1, 2)]
     assert len(list((tmp_path / "demo").glob("date=*/data.parquet"))) == 2
+
+
+def test_require_key_reads_the_dotenv_file_when_the_variable_is_unset(tmp_path, monkeypatch):
+    monkeypatch.delenv(API_KEY_ENV, raising=False)
+    dotenv = tmp_path / ".env"
+    dotenv.write_text('# a comment\nOTHER=1\nGRIDSTATUS_API_KEY="from-the-file"\n')
+    assert require_key(dotenv=dotenv) == "from-the-file"
+
+
+def test_an_exported_key_wins_over_the_dotenv_file(tmp_path, monkeypatch):
+    monkeypatch.setenv(API_KEY_ENV, "from-the-shell")
+    dotenv = tmp_path / ".env"
+    dotenv.write_text("GRIDSTATUS_API_KEY=from-the-file\n")
+    assert require_key(dotenv=dotenv) == "from-the-shell"
+
+
+def test_an_empty_exported_key_falls_back_to_the_dotenv_file(tmp_path, monkeypatch):
+    monkeypatch.setenv(API_KEY_ENV, "")
+    dotenv = tmp_path / ".env"
+    dotenv.write_text("GRIDSTATUS_API_KEY=from-the-file\n")
+    assert require_key(dotenv=dotenv) == "from-the-file"
+
+
+def test_dotenv_lines_read_like_a_shell(tmp_path, monkeypatch):
+    monkeypatch.delenv(API_KEY_ENV, raising=False)
+    dotenv = tmp_path / ".env"
+    # an export prefix and a trailing comment are both shell habits, and the later line wins
+    dotenv.write_text("GRIDSTATUS_API_KEY=old\nexport GRIDSTATUS_API_KEY=abc123  # my key\n")
+    assert require_key(dotenv=dotenv) == "abc123"
+    dotenv.write_text("GRIDSTATUS_API_KEY='has # inside'\n")
+    assert require_key(dotenv=dotenv) == "has # inside"
+    dotenv.write_text('export\tGRIDSTATUS_API_KEY="abc"  # note\n')
+    assert require_key(dotenv=dotenv) == "abc"
+
+
+def test_a_key_line_holding_only_a_comment_counts_as_missing(tmp_path, monkeypatch):
+    monkeypatch.delenv(API_KEY_ENV, raising=False)
+    dotenv = tmp_path / ".env"
+    dotenv.write_text("GRIDSTATUS_API_KEY= # paste your key here\n")
+    with pytest.raises(RuntimeError, match=API_KEY_ENV):
+        require_key(dotenv=dotenv)
+
+
+def test_a_missing_or_blank_key_raises_a_clear_error(tmp_path, monkeypatch):
+    monkeypatch.delenv(API_KEY_ENV, raising=False)
+    with pytest.raises(RuntimeError, match=API_KEY_ENV):
+        require_key(dotenv=tmp_path / "no-such.env")
+    blank = tmp_path / ".env"
+    blank.write_text("GRIDSTATUS_API_KEY=\n")
+    with pytest.raises(RuntimeError, match=API_KEY_ENV):
+        require_key(dotenv=blank)
 
 
 def test_weather_missing_era5_token_raises_clear_error(tmp_path):

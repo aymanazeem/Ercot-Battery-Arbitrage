@@ -15,8 +15,10 @@ total cap that truncates silently, so it is set far above any range and paging d
 from __future__ import annotations
 
 import os
+import re
 import time
 from datetime import date
+from pathlib import Path
 
 import pandas as pd
 import truststore
@@ -28,6 +30,9 @@ import requests  # noqa: E402  import after truststore so the proxy is trusted
 BASE_URL = "https://api.gridstatus.io/v1"
 API_KEY_ENV = "GRIDSTATUS_API_KEY"
 
+# gridstatus_io.py sits at src/ercot_bess/ingest, so the repo root is three parents up
+_DOTENV = Path(__file__).resolve().parents[3] / ".env"
+
 _MAX_PAGE_SIZE = 50_000
 # the limit parameter caps total rows and truncates without warning, so keep it above
 # any range we would ever request and let page based paging return everything
@@ -37,9 +42,37 @@ _TIMEOUT_SECONDS = 90
 _MIN_SECONDS_BETWEEN_REQUESTS = 1.2
 
 
-def require_key(env_name: str = API_KEY_ENV) -> str:
-    """The api key from the environment, with a clear message when it is missing."""
-    key = os.environ.get(env_name)
+def _dotenv_value(name: str, path: Path) -> str | None:
+    """The value a .env file gives one name, or None when the file or the name is absent.
+
+    As in a shell, a line may start with export and a later line wins. A quoted value is taken as
+    written, and an unquoted one ends where a space and # start a comment.
+    """
+    if not path.exists():
+        return None
+    found = None
+    for line in path.read_text().splitlines():
+        line = re.sub(r"^export\s+", "", line.strip())
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        if key.strip() != name:
+            continue
+        value = value.strip()
+        if value[:1] in ("'", '"'):
+            closing = value.find(value[0], 1)
+            found = value[1:closing] if closing > 0 else value[1:]
+        else:
+            found = re.split(r"(?:^|\s)#", value, maxsplit=1)[0].strip()
+    return found
+
+
+def require_key(env_name: str = API_KEY_ENV, dotenv: Path = _DOTENV) -> str:
+    """The api key from the environment or the repo's .env file, with a clear message if missing.
+
+    A non-empty exported variable wins over the file, so an explicit export overrides it.
+    """
+    key = os.environ.get(env_name) or _dotenv_value(env_name, dotenv)
     if not key:
         raise RuntimeError(
             f"gridstatus.io ingestion needs an api key. Set {env_name} in your .env "

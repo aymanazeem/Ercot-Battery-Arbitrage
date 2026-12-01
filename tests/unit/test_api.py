@@ -12,8 +12,8 @@ import pandas as pd
 import pytest
 import requests
 
-from ercot_bess.api import serialise
-from ercot_bess.api.orchestrator import ingest_sources, resolve_window
+from ercot_bess.api import orchestrator, serialise
+from ercot_bess.api.orchestrator import ingest_sources
 from ercot_bess.api.serialise import ANNUAL, ANNUALISED, HOURS, INTERVALS, LOCAL_DAY, MARKET
 from ercot_bess.api.store import ArtifactMissing, Store
 from ercot_bess.backtest.aggregate import N_DAYS, PERIOD, USD_PER_KW_YEAR
@@ -177,13 +177,18 @@ def test_store_reads_seeded_tables_and_flags_a_missing_artifact(tmp_path):
     assert not store.annualised().empty
 
 
-def test_resolve_window_defaults_respect_field_latency():
-    # the window ends two days back so a live pull never assumes same hour generation by fuel
-    start, end = resolve_window(None, None, today=date(2026, 7, 9))
-    assert end == date(2026, 7, 7)
-    assert start == date(2026, 7, 6)
-    # explicit values pass straight through
-    assert resolve_window(date(2024, 6, 1), date(2024, 6, 24)) == (date(2024, 6, 1), date(2024, 6, 24))
+def test_refresh_defaults_to_the_configured_data_window(monkeypatch):
+    captured = {}
+
+    def fake_run_pipeline(cfg, repo_root, start, end, **kwargs):
+        captured["window"] = (start, end)
+        return []
+
+    monkeypatch.setattr(orchestrator, "run_pipeline", fake_run_pipeline)
+    orchestrator.main([])
+
+    window = load_config().data.window
+    assert captured["window"] == (window.data_start, window.data_end)
 
 
 @pytest.mark.parametrize(

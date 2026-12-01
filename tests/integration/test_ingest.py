@@ -139,3 +139,22 @@ def test_cli_routes_source_start_end_to_the_fetcher(tmp_path, monkeypatch):
     cli.main(["--source", "ercot_demand", "--start", "2024-01-01", "--end", "2024-01-02"])
 
     assert captured["args"] == (date(2024, 1, 1), date(2024, 1, 2), False)
+
+
+def test_cli_defaults_to_every_source_over_the_configured_window(monkeypatch):
+    calls = []
+
+    def stub_for(name):
+        def stub(cfg, start, end, raw_root, *, force=False):
+            calls.append((name, start, end))
+            return pd.DataFrame({"value": [1.0]})
+
+        return stub
+
+    for name in list(cli._FETCHERS):
+        monkeypatch.setitem(cli._FETCHERS, name, stub_for(name))
+
+    cli.main([])
+
+    window = load_config().data.window
+    assert calls == [(name, window.data_start, window.data_end) for name in cli._FETCHERS]

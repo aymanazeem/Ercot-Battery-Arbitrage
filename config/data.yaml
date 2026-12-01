@@ -4,9 +4,12 @@ paths:
   features: data/features
   results: data/results
 
-# default backtest window. it stays in one offer cap regime, and has a full year of
-# prices before it so the walk forward always has enough to train on
+# the days the pipeline downloads, and the days the backtest scores. both stay in
+# one offer cap regime, and the year of prices before the backtest gives the walk forward enough
+# to train on
 window:
+  data_start: 2024-01-01
+  data_end: 2025-11-30
   backtest_start: 2025-01-01
   backtest_end: 2025-11-30
 
