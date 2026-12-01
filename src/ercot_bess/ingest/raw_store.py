@@ -23,6 +23,19 @@ def date_range(start: date, end: date) -> list[date]:
     return [start + timedelta(days=offset) for offset in range(span + 1)]
 
 
+def local_day_bounds(start: date, end: date, tz: str) -> tuple[pd.Timestamp, pd.Timestamp]:
+    """The UTC instants bounding the local days start to end, the first included, the second not.
+
+    A market day runs from midnight to midnight on the local clock, so the bounds follow daylight
+    saving: a winter day in Texas starts at 06:00 UTC and a summer day at 05:00 UTC.
+    """
+    if end < start:
+        raise ValueError(f"end {end} is before start {start}")
+    first = pd.Timestamp(start).tz_localize(tz)
+    after_last = pd.Timestamp(end + timedelta(days=1)).tz_localize(tz)
+    return first.tz_convert("UTC"), after_last.tz_convert("UTC")
+
+
 def partition_path(raw_root: Path, dataset: str, day: date) -> Path:
     """The parquet file for one dataset on one day."""
     return Path(raw_root) / dataset / f"date={day.isoformat()}" / "data.parquet"
@@ -82,6 +95,7 @@ def cache_range(
     raw_root: Path,
     *,
     interval_column: str = "interval_start_utc",
+    tz: str = "UTC",
     force: bool = False,
     now_utc: pd.Timestamp | None = None,
 ) -> pd.DataFrame:
@@ -89,9 +103,9 @@ def cache_range(
 
     A source with a per month row budget cannot afford a request per day, so the fetch
     covers the span of missing days at once and the result is bucketed by the interval
-    start date into the same dated partitions the rest of the pipeline expects. Days
-    already on disk are neither refetched nor rewritten unless force is set, so the fetch
-    only spans the gap that is actually missing.
+    start's date on the tz clock into the same dated partitions the rest of the pipeline
+    expects. Days already on disk are not rewritten unless force is set, and the fetch only
+    spans the first to the last missing day.
     """
     days = date_range(start, end)
     missing = [d for d in days if force or not partition_path(raw_root, dataset, d).exists()]
@@ -102,7 +116,7 @@ def cache_range(
                 f"{dataset}: the source returned no rows for {min(missing)} to {max(missing)}"
             )
         fetched = add_retrieved_at(fetched, now_utc)
-        interval_date = pd.to_datetime(fetched[interval_column], utc=True).dt.date
+        interval_date = pd.to_datetime(fetched[interval_column], utc=True).dt.tz_convert(tz).dt.date
         for day in missing:
             path = partition_path(raw_root, dataset, day)
             write_partition(path, fetched[interval_date == day].reset_index(drop=True))

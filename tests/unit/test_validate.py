@@ -1,16 +1,26 @@
 """Tests for the cleaning helpers and the table builders."""
 
+from datetime import date, time
+
 import pandas as pd
 import pytest
 
-from ercot_bess.config import load_config
+from ercot_bess.config import Window, load_config
 from ercot_bess.validate.build import (
     build_da_prices,
     build_load,
     build_weather,
+    check_coverage,
+    in_window,
     quality_report,
 )
-from ercot_bess.validate.clean import assign_regime, sort_and_dedup, spacing_gaps, to_utc
+from ercot_bess.validate.clean import (
+    assign_regime,
+    bid_deadline_utc,
+    sort_and_dedup,
+    spacing_gaps,
+    to_utc,
+)
 from ercot_bess.validate.schema import (
     DA_PRICES_SCHEMA,
     LOAD_SCHEMA,
@@ -34,19 +44,25 @@ def _raw_da_prices() -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def _raw_demand() -> pd.DataFrame:
+# the bid deadline for delivery on 1 January 2024 is 10:00 on 31 December, 16:00 UTC in winter
+_DEADLINE_JAN_1 = pd.Timestamp("2023-12-31T16:00", tz="UTC")
+
+
+def _raw_demand(publish: pd.Timestamp = _DEADLINE_JAN_1 - pd.Timedelta(1, "h")) -> pd.DataFrame:
     start = pd.Timestamp("2024-01-01T06:00", tz="UTC")
     rows = []
     for hour in range(2):
         interval = start + pd.Timedelta(hour, "h")
-        rows.append({"interval_start_utc": interval, "system_total": 41000.0})
+        rows.append(
+            {"interval_start_utc": interval, "publish_time_utc": publish, "system_total": 41000.0}
+        )
     return pd.DataFrame(rows)
 
 
 def _raw_weather(zone_temp_f: float, publish: pd.Timestamp | None = None) -> pd.DataFrame:
     interval = pd.Timestamp("2024-01-01T06:00", tz="UTC")
     if publish is None:
-        # publish a day before delivery so the day ahead cutoff keeps the row
+        # publish a day before delivery, well before the 10:00 bid deadline
         publish = interval - pd.Timedelta(1, "D")
     row = {"interval_start_utc": interval, "publish_time_utc": publish}
     row.update({zone: zone_temp_f for zone in _ZONES})
@@ -150,13 +166,111 @@ def test_build_da_prices_matches_contract_and_keeps_extreme_prices():
     assert (out["price_usd_per_mwh"] > 5000.0).any()
 
 
-def test_build_load_carries_the_day_ahead_demand_forecast():
+def test_build_load_carries_the_system_load_forecast_and_its_publish_time():
     cfg = load_config()
     out = build_load(_raw_demand(), cfg)
 
     assert list(out.columns) == list(LOAD_SCHEMA)
-    # the table carries ERCOT's day ahead market system load forecast alone
+    # the table carries ERCOT's system load forecast alone, with when it was published
     assert (out["da_demand_forecast_mw"] == 41000.0).all()
+    assert (out["publish_time_utc"] == _DEADLINE_JAN_1 - pd.Timedelta(1, "h")).all()
+
+
+def test_build_load_keeps_the_latest_version_published_by_the_bid_deadline():
+    cfg = load_config()
+    on_time = _raw_demand(_DEADLINE_JAN_1 - pd.Timedelta(1, "h"))
+    at_deadline = _raw_demand(_DEADLINE_JAN_1)
+    at_deadline["system_total"] = 42000.0
+    too_late = _raw_demand(_DEADLINE_JAN_1 + pd.Timedelta(30, "min"))
+    too_late["system_total"] = 99999.0
+
+    out = build_load(pd.concat([too_late, on_time, at_deadline], ignore_index=True), cfg)
+
+    # one row per hour, the version published exactly at the deadline wins, the later one is dropped
+    assert len(out) == 2
+    assert (out["da_demand_forecast_mw"] == 42000.0).all()
+
+
+def test_build_load_drops_a_forecast_with_no_publish_time():
+    cfg = load_config()
+    raw = _raw_demand()
+    raw["publish_time_utc"] = pd.NaT
+    assert build_load(raw, cfg).empty
+
+
+def test_build_weather_drops_a_file_published_after_the_bid_deadline():
+    cfg = load_config()
+    on_time = _raw_weather(32.0, publish=pd.Timestamp("2023-12-31T11:00", tz="UTC"))
+    # 17:00 UTC on 31 December is 11:00 in Texas, an hour after bids for 1 January closed
+    too_late = _raw_weather(50.0, publish=pd.Timestamp("2023-12-31T17:00", tz="UTC"))
+
+    out = build_weather(pd.concat([on_time, too_late], ignore_index=True), cfg)
+
+    assert len(out) == 1
+    assert out["temp_c_ercot"].iloc[0] == pytest.approx(0.0)
+
+
+@pytest.mark.parametrize(
+    ("interval", "deadline"),
+    [
+        # winter: bids for 1 January close at 10:00 on 31 December, 16:00 UTC
+        ("2024-01-01T06:00Z", "2023-12-31T16:00Z"),
+        # the clock changes overnight on 10 March, so bids for 10 March close at 16:00 UTC on
+        # 9 March and bids for 11 March at 15:00 UTC on 10 March
+        ("2024-03-10T12:00Z", "2024-03-09T16:00Z"),
+        ("2024-03-11T12:00Z", "2024-03-10T15:00Z"),
+        # 23:00 on 3 November local is already 4 November in UTC, but delivers on 3 November
+        ("2024-11-04T05:00Z", "2024-11-02T15:00Z"),
+        # after the autumn change, bids for 4 November close at 10:00 CST, 16:00 UTC
+        ("2024-11-04T12:00Z", "2024-11-03T16:00Z"),
+    ],
+)
+def test_bid_deadline_follows_the_local_delivery_day(interval, deadline):
+    out = bid_deadline_utc(
+        pd.Series([pd.Timestamp(interval)]), "America/Chicago", time(10, 0)
+    )
+    assert out.iloc[0] == pd.Timestamp(deadline)
+
+
+def _two_day_cfg():
+    cfg = load_config()
+    first, last = date(2024, 1, 1), date(2024, 1, 2)
+    cfg.data.window = Window(
+        data_start=first, data_end=last, backtest_start=first, backtest_end=last
+    )
+    return cfg
+
+
+def _hourly_prices(hours: int) -> pd.DataFrame:
+    start = pd.Timestamp("2024-01-01T06:00", tz="UTC")
+    rows = [
+        {"interval_start_utc": start + pd.Timedelta(hour, "h"), "location": "HB_HUBAVG", "spp": 20.0}
+        for hour in range(hours)
+    ]
+    return build_da_prices(pd.DataFrame(rows), load_config())
+
+
+def test_check_coverage_accepts_a_table_spanning_the_window():
+    check_coverage(_hourly_prices(48), "da_prices", _two_day_cfg())
+
+
+def test_check_coverage_refuses_a_partial_table():
+    with pytest.raises(ValueError, match="Ingest the missing days"):
+        check_coverage(_hourly_prices(30), "da_prices", _two_day_cfg())
+
+
+def test_check_coverage_refuses_a_hole_inside_the_window():
+    prices = _hourly_prices(48)
+    holed = prices.drop(index=20).reset_index(drop=True)
+    with pytest.raises(ValueError, match="1 gaps"):
+        check_coverage(holed, "da_prices", _two_day_cfg())
+
+
+def test_in_window_keeps_only_the_configured_local_days():
+    prices = _hourly_prices(72)
+    kept = in_window(prices, _two_day_cfg())
+    assert len(kept) == 48
+    assert kept["interval_start_utc"].max() == pd.Timestamp("2024-01-03T05:00", tz="UTC")
 
 
 def test_build_weather_averages_zones_and_converts_to_celsius():
@@ -170,7 +284,7 @@ def test_build_weather_averages_zones_and_converts_to_celsius():
 
 def test_build_weather_keeps_the_latest_publish_for_an_interval():
     cfg = load_config()
-    # both forecasts publish before the delivery day, so the day ahead cutoff keeps both and
+    # both forecasts publish before the 10:00 bid deadline the day before, so both qualify and
     # the later publish must win the interval
     early = _raw_weather(32.0, publish=pd.Timestamp("2023-12-30T06:00", tz="UTC"))
     late = _raw_weather(50.0, publish=pd.Timestamp("2023-12-31T06:00", tz="UTC"))
@@ -193,3 +307,6 @@ def test_quality_report_counts_negatives_and_above_cap():
     assert report["da_prices"]["negative_share"] > 0.0
     assert report["da_prices"]["by_regime"]["swcap5000"]["above_cap"] == 1
     assert report["load"]["rows"] == 2
+    # the load forecast was published an hour before the deadline, the weather file a day earlier
+    assert report["load"]["hours_published_before_deadline"] == {"min": 1.0, "max": 1.0}
+    assert report["weather"]["hours_published_before_deadline"]["min"] == pytest.approx(10.0)

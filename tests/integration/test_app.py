@@ -210,6 +210,7 @@ def test_the_app_renders_every_view_against_the_seeded_tables(tmp_path, monkeypa
     app = _run(tmp_path, monkeypatch)
     assert not app.exception
     assert app.title[0].value == "ERCOT battery arbitrage dashboard"
+    assert any("Data from [Grid Status]" in caption.value for caption in app.caption)
     assert len(app.tabs) == 4
 
 

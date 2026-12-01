@@ -19,7 +19,8 @@ The backtest reports two numbers. The first is a perfect foresight ceiling, the 
 earn if it knew every price in advance. The second is what a forecast driven operator earns, choosing
 its schedule from a forecast and then living with the real prices. The gap between them is the cost of
 not seeing the future. The ratio between them is the capture rate, which is how the industry grades a
-battery operator. On this data the operator captures about 70 percent of the ceiling across the year.
+battery operator. On this data the operator captures about 71 percent of the ceiling's total profit
+over the backtest, 1 January to 30 November 2025.
 A capture rate near 100 percent is not a good sign, it usually means future prices have leaked into
 the test.
 
@@ -42,7 +43,8 @@ benchmark, and a battery optimisation and backtest built the way the industry fr
 
 The dashboard has four tabs, all live at the link above. You pick a forecast model once in the
 sidebar, and the tabs follow that choice. Everything below is drawn from the real data, the ERCOT
-hub average across 2024 and 2025.
+hub average from 1 January 2024 to 30 November 2025, with the backtest on 1 January to 30 November
+2025.
 
 **Prices.** The day ahead and real time price history for the chosen hub, with the latest price of
 each shown above its chart. Prices sit low and calm for long stretches, near 30 dollars per MWh, then
@@ -51,20 +53,23 @@ That pattern, quiet prices broken by sharp peaks, is the whole reason a battery 
 
 **Forecast.** The forecast against what really happened for the chosen model, with the error scores
 above. The default model is off by about 12 dollars per MWh on average. Its error measured against a
-naive same hour last week guess is 0.85, so it makes about fifteen percent less error than that baseline. The
-line chart shows the predicted and the real prices for one delivery day tracking each other closely
-through the overnight lull and up into the evening peak.
+naive same hour last week guess is 0.86, so it makes about fourteen percent less error than that
+baseline. It only narrowly beats a simpler baseline, the average price for the same weekday and hour,
+which is off by about 12.1 dollars against its 11.9. The
+line chart shows the predicted and the real prices for the latest delivery day, 30 November 2025. The
+forecast gets the overnight hours right, adds an early morning bump that did not happen, and sits 6 to
+21 dollars below the real prices from late morning through the evening peak.
 
 **Dispatch.** The battery schedule for a chosen day. The top chart is the real price through the day,
 the middle chart is the charge and discharge power, and the bottom chart is the state of charge
 filling and emptying. The battery buys in the cheap hours and sells into the evening peak. The tab
-opens on a typical day, the one with the median profit, where the forecast picked the same hours as
-perfect foresight and so captured 100 percent. Across the whole year the capture rate is about 70
-percent, which is the headline.
+opens on a typical day, the one with the median profit, where the forecast driven operator earned 92
+percent of what perfect foresight would have. Across the backtest, 1 January to 30 November 2025, the
+capture rate is about 71 percent, which is the headline.
 
 **Results.** The headline numbers. The table is annualised profit per kW of battery, swept across one,
 two, and four hour batteries, with and without a cycling cost, for both the ceiling and the forecast
-driven operator. A two hour battery earns about 40 dollars per kW year at the ceiling, and about 29 as
+driven operator. A two hour battery earns about 39 dollars per kW year at the ceiling, and about 28 as
 a forecast driven operator. Longer batteries earn more, and a cycling cost trims the total sharply,
 far enough to wipe out the forecast driven profit. The two curves below plot cumulative profit against
 days ranked from best to worst, and both show the known result that a small share of days carry most
@@ -115,20 +120,24 @@ and the two services only read the finished tables, so what they show cannot dri
 
 ## How it works
 
-**Collecting the data.** Downloads the raw inputs. ERCOT day ahead and real time prices, the day ahead
-demand forecast, and weather zone temperature all come from the hosted gridstatus.io API, which serves
-years of history the free public feed cannot reach. Every raw file is saved by date and never
-overwritten, so the history stays fixed and any run can be repeated later.
+**Collecting the data.** Downloads the raw inputs. ERCOT day ahead and real time prices, ERCOT's
+system load forecast, and its weather zone temperature forecast all come from the hosted
+gridstatus.io API, which serves years of history the free public feed cannot reach. Day-ahead bids
+for a delivery day close at 10:00 Texas time the day before, so for the two forecasts it downloads
+only the version that stood at that deadline. It works in ERCOT's local days, midnight to midnight in
+Texas. Every raw file is saved by date and never overwritten, so the history stays fixed and any run
+can be repeated later.
 
-**Cleaning it.** Turns the raw files into tidy price tables. It parses every timestamp to one time
-zone, removes the duplicated clock hour that ERCOT publishes at the daylight saving change, checks the
-columns, types, and value ranges, and tags each row with the market rule in force at the time. Negative
-prices are kept, because they are real in ERCOT.
+**Cleaning it.** Turns the raw files into tidy tables. It parses every timestamp to UTC, keeps one row
+per interval, checks the columns, types, and value ranges, and tags each row with the market rule in
+force at the time. Negative prices are kept, because they are real in ERCOT. For each forecast hour it
+keeps the latest version published by the bid deadline, with its publish time. It refuses to write a
+table that does not cover the whole data window, so a partial download cannot replace a complete one.
 
 **Building the model inputs.** Builds the table the forecast learns from. This is recent prices at set
-delays, calendar facts like the hour and the day of the week, and the demand forecast and temperature
-for the day being predicted. A guard checks that no piece of information from the future can reach a
-row, so training cannot cheat.
+delays, calendar facts like the hour and the day of the week, and the load and temperature forecasts
+for the day being predicted. A guard checks the publish time of every forecast value against the bid
+deadline for its delivery day, and stops the build if any came later, so training cannot cheat.
 
 **Forecasting tomorrow's prices.** Predicts the next day of prices. It trains a gradient boosted tree
 model and a published linear model that is a standard reference in the field, and it measures both
@@ -201,7 +210,8 @@ This creates a local environment in `.venv` and installs the pinned dependencies
 The finished tables from a full real run are already in the repository, the processed prices and the
 results. So you can see everything straight away. Open the live dashboard linked at the top of this
 page, or run it locally with the command in the dashboard section below. Nothing has to be rebuilt
-first.
+first. The load and temperature forecast tables are not in the repository, so rebuilding the model
+inputs and the forecast needs your own gridstatus.io key and `make ingest`.
 
 ## Running the real pipeline
 
@@ -263,8 +273,13 @@ be changed in one place.
 
 ## Data sources
 
-- ERCOT day ahead and real time prices, the day ahead demand forecast, and weather zone temperature,
-  all from the hosted gridstatus.io API.
+- ERCOT day ahead and real time hub prices, ERCOT's seven-day system load forecast (report
+  NP3-560-CD) and its weather zone temperature forecast (report NP4-722-CD), all from the hosted
+  gridstatus.io API. Data from [Grid Status](https://www.gridstatus.io). The price tables in this
+  repository come from Grid Status and the results are derived from its data; the forecast tables
+  stay on the machine that downloads them. [docs/decisions.md](docs/decisions.md) explains why.
+- ERCOT's day-ahead timeline, bids and offers due by 10:00 on the day before delivery:
+  [ERCOT, Day-Ahead Market Operations](https://www.ercot.com/files/docs/2025/08/22/2026_08-Day-Ahead-Market-Operations.pdf).
 
 ## Refreshing the data
 

@@ -15,7 +15,7 @@ import pandas as pd
 import pytest
 
 from ercot_bess.api.orchestrator import ingest_sources, run_pipeline
-from ercot_bess.config import load_config
+from ercot_bess.config import Window, load_config
 from ercot_bess.ingest.ercot import DATASET_DA, DATASET_DEMAND, DATASET_RT
 from ercot_bess.ingest.raw_store import cache_days
 from ercot_bess.ingest.weather import DATASET as WEATHER_DATASET
@@ -26,6 +26,7 @@ _HUBS = ["HB_HUBAVG", "HB_WEST"]
 _ZONES = ["coast", "east", "far_west", "north", "north_central", "south_central", "southern", "west"]
 _START = date(2024, 6, 1)
 _END = date(2024, 7, 20)
+_TZ = "America/Chicago"
 
 
 def _price_at(interval_utc: pd.DatetimeIndex, hub_offset: float) -> np.ndarray:
@@ -45,27 +46,41 @@ def _hub_rows(idx: pd.DatetimeIndex) -> pd.DataFrame:
     return pd.concat(frames, ignore_index=True)
 
 
+def _local_day(day: date, periods: int, freq: str) -> pd.DatetimeIndex:
+    """The intervals of one local delivery day, as UTC instants."""
+    return pd.date_range(pd.Timestamp(day, tz=_TZ), periods=periods, freq=freq).tz_convert("UTC")
+
+
+def _morning_before(day: date, hour: int) -> pd.Timestamp:
+    """A local hour on the day before delivery, before the 10:00 bid deadline."""
+    return (pd.Timestamp(day, tz=_TZ) - pd.Timedelta(1, "D") + pd.Timedelta(hour, "h")).tz_convert(
+        "UTC"
+    )
+
+
 def _da_day(day: date) -> pd.DataFrame:
-    idx = pd.date_range(pd.Timestamp(day, tz="UTC"), periods=24, freq="h")
-    return _hub_rows(idx)
+    return _hub_rows(_local_day(day, 24, "h"))
 
 
 def _rt_day(day: date) -> pd.DataFrame:
-    idx = pd.date_range(pd.Timestamp(day, tz="UTC"), periods=96, freq="15min")
-    return _hub_rows(idx)
+    return _hub_rows(_local_day(day, 96, "15min"))
 
 
 def _demand_day(day: date) -> pd.DataFrame:
-    idx = pd.date_range(pd.Timestamp(day, tz="UTC"), periods=24, freq="h")
-    return pd.DataFrame({"interval_start_utc": idx, "system_total": 40000.0 + 100.0 * idx.hour})
+    idx = _local_day(day, 24, "h")
+    return pd.DataFrame(
+        {
+            "interval_start_utc": idx,
+            "publish_time_utc": _morning_before(day, 9),
+            "system_total": 40000.0 + 100.0 * idx.hour,
+        }
+    )
 
 
 def _weather_day(day: date) -> pd.DataFrame:
-    idx = pd.date_range(pd.Timestamp(day, tz="UTC"), periods=24, freq="h")
+    idx = _local_day(day, 24, "h")
     temp_f = 70.0 + 10.0 * np.sin(2 * np.pi * idx.hour / 24)
-    # publish the forecast a day before delivery so the day ahead cutoff keeps every interval
-    publish = pd.Timestamp(day, tz="UTC") - pd.Timedelta(1, "D")
-    columns = {"interval_start_utc": idx, "publish_time_utc": publish}
+    columns = {"interval_start_utc": idx, "publish_time_utc": _morning_before(day, 5)}
     for zone in _ZONES:
         columns[zone] = temp_f
     return pd.DataFrame(columns)
@@ -96,6 +111,10 @@ def _small_config():
     cfg.model.calibration.min_train_days = 35
     cfg.model.calibration.window_days = 35
     cfg.model.calibration.recalibrate_every_days = 1
+    # the matrix starts on 8 June after the lag warm up, so 13 July has 35 days before it
+    cfg.data.window = Window(
+        data_start=_START, data_end=_END, backtest_start=date(2024, 7, 13), backtest_end=_END
+    )
     return cfg
 
 

@@ -3,9 +3,10 @@
 It ingests each source for the data window in data.yaml and then rebuilds the processed tables,
 the feature matrix, the forecasts, and the backtest, in that order. Only the stretch from the first
 to the last day missing from the raw layer is downloaded. Each source is wrapped on its own so a
-single outage is logged and skipped while the rest of the run proceeds, and the downstream tables
-still build from the raw partitions pulled earlier. This is the orchestration layer, the run
-functions in each module do the work.
+single outage is logged and skipped while the rest of the run proceeds. The downstream tables
+still build if the raw partitions pulled earlier cover the whole window; if not, the build stops
+before writing anything. This is the orchestration layer, the run functions in each module do the
+work.
 """
 
 from __future__ import annotations

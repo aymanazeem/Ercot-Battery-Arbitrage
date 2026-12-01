@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, time
 from pathlib import Path
 
 import yaml
@@ -50,6 +50,14 @@ class Regime(_Strict):
 class MarketSpec(_Strict):
     timezone_display: str
     primary_settlement_point: str
+    day_ahead_bid_deadline: time
+
+    @model_validator(mode="after")
+    def _deadline_clear_of_clock_changes(self) -> MarketSpec:
+        # the clocks change at 02:00, so an earlier deadline would not exist or would repeat
+        if self.day_ahead_bid_deadline.hour < 3:
+            raise ValueError("the day-ahead bid deadline must be at 03:00 or later")
+        return self
 
 
 class MarketConfig(_Strict):

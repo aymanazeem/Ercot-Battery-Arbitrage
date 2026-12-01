@@ -212,6 +212,7 @@ def main() -> None:
     cfg = load_config()
     data = DashboardData(cfg, resolve_root())
     st.title("ERCOT battery arbitrage dashboard")
+    st.caption("ERCOT hub prices and forecasts. Data from [Grid Status](https://www.gridstatus.io).")
 
     try:
         data.prices("da")

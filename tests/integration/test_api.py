@@ -125,6 +125,11 @@ def test_health_is_live_without_touching_disk(client):
     assert response.json() == {"status": "ok"}
 
 
+def test_the_api_description_credits_grid_status(client):
+    description = client.get("/openapi.json").json()["info"]["description"]
+    assert "Data from Grid Status (https://www.gridstatus.io)" in description
+
+
 def test_prices_latest_returns_the_latest_local_day_with_utc_and_null(client):
     response = client.get("/prices/latest")
     assert response.status_code == 200

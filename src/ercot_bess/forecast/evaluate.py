@@ -1,13 +1,15 @@
 """Walk forward evaluation of the day ahead forecasters.
 
 A time series model must be tested on its own future, so training always ends before the day
-it forecasts. The start point rolls forward by the retrain step, fitting on a trailing multi
-year window that grows until it hits the cap. A random split is never used, because it would
-let tomorrow leak into today and make the score look better than it is.
+it forecasts. The test days are the configured backtest window, and the start point rolls
+forward through it by the retrain step, fitting on every earlier day up to the window cap. A
+random split is never used, because it would let tomorrow leak into today and make the score
+look better than it is.
 """
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 
 import numpy as np
@@ -47,21 +49,33 @@ def check_single_regime(matrix: pd.DataFrame) -> None:
         raise RegimeError(f"forecasting needs a single regime, found {regimes}")
 
 
-def walk_forward_folds(days: list[pd.Timestamp], calibration: CalibrationSpec) -> list[Fold]:
+def walk_forward_folds(
+    days: list[pd.Timestamp],
+    calibration: CalibrationSpec,
+    first_test: pd.Timestamp | None = None,
+    last_test: pd.Timestamp | None = None,
+) -> list[Fold]:
     """The train and test day blocks for each walk forward origin.
 
-    The first forecast waits until min train days of history exist, then the start point steps
-    forward by the retrain step. Each train block is the trailing window of days before its
-    test block, capped at the window length, so it rolls forward on long history and grows on
-    short history.
+    The test days run from first_test to last_test, both included, or from the first day with
+    min train days of history before it when no window is given. The origin steps forward by
+    the retrain step. Each train block is the trailing window of days before its test block,
+    capped at the window length, so it rolls forward on long history and grows on short history.
+    A first test day with less than min train days of history raises rather than starting late.
     """
     window = calibration.window_days
     step = calibration.recalibrate_every_days
-    start = calibration.min_train_days
+    first = calibration.min_train_days if first_test is None else bisect_left(days, first_test)
+    last = len(days) if last_test is None else bisect_right(days, last_test)
+    if first < calibration.min_train_days and first < len(days):
+        raise ValueError(
+            f"the first test day {days[first].date()} has {first} days of history before it, "
+            f"fewer than the {calibration.min_train_days} min train days"
+        )
     folds = []
-    for origin in range(start, len(days), step):
+    for origin in range(first, last, step):
         train_days = days[max(0, origin - window) : origin]
-        test_days = days[origin : origin + step]
+        test_days = days[origin : min(origin + step, last)]
         if train_days and test_days:
             folds.append(Fold(len(folds), train_days, test_days))
     return folds
@@ -98,11 +112,17 @@ def evaluate(matrix: pd.DataFrame, cfg: Config) -> pd.DataFrame:
 
     ordered = matrix.sort_values(INTERVAL, kind="stable")
     by_day = {day: group for day, group in ordered.groupby(DELIVERY_DATE, sort=True)}
-    folds = walk_forward_folds(list(by_day), cfg.model.calibration)
+    window = cfg.data.window
+    folds = walk_forward_folds(
+        list(by_day),
+        cfg.model.calibration,
+        pd.Timestamp(window.backtest_start),
+        pd.Timestamp(window.backtest_end),
+    )
     if not folds:
         raise ValueError(
-            "not enough history for a single walk forward fold, "
-            "min train days exceeds the available delivery days"
+            f"no delivery day in the model matrix falls inside the backtest window "
+            f"{window.backtest_start} to {window.backtest_end}"
         )
 
     models = build_models(cfg.model)

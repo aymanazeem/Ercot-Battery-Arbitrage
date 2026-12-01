@@ -5,6 +5,8 @@ These take data and config and return data. No disk or network happens here.
 
 from __future__ import annotations
 
+from datetime import time
+
 import pandas as pd
 
 from ..config import Regime
@@ -40,6 +42,32 @@ def assign_regime(interval_utc: pd.Series, regimes: list[Regime], display_tz: st
     if labels.isna().any():
         raise ValueError("some intervals fall outside every configured regime")
     return labels
+
+
+def bid_deadline_utc(interval_utc: pd.Series, display_tz: str, deadline: time) -> pd.Series:
+    """The day-ahead bid deadline for each interval's delivery day, as a UTC instant.
+
+    Bids for a delivery day close at the deadline on the local clock of the day before, so the
+    instant moves with daylight saving.
+    """
+    delivery_day = interval_utc.dt.tz_convert(display_tz).dt.normalize().dt.tz_localize(None)
+    # positional value and unit, since keyword Timedeltas warn under numpy 2.5
+    offset = pd.Timedelta(deadline.hour * 3600 + deadline.minute * 60 + deadline.second, "s")
+    local = delivery_day - pd.Timedelta(1, "D") + offset
+    return local.dt.tz_localize(display_tz).dt.tz_convert("UTC")
+
+
+def latest_by_deadline(
+    frame: pd.DataFrame, interval: str, publish: str, display_tz: str, deadline: time
+) -> pd.DataFrame:
+    """For each interval keep the latest row published by its day-ahead bid deadline.
+
+    A row with no publish time cannot be shown to have been known in time, so it is dropped.
+    """
+    cutoff = bid_deadline_utc(frame[interval], display_tz, deadline)
+    known = frame[frame[publish].notna() & (frame[publish] <= cutoff)]
+    known = known.sort_values([interval, publish], kind="stable")
+    return known.drop_duplicates(subset=[interval], keep="last").reset_index(drop=True)
 
 
 def spacing_gaps(interval_utc: pd.Series, expected: pd.Timedelta) -> int:

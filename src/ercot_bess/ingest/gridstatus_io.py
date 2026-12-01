@@ -16,8 +16,8 @@ from __future__ import annotations
 
 import os
 import re
-import time
-from datetime import date
+import time as clock
+from datetime import time
 from pathlib import Path
 
 import pandas as pd
@@ -40,6 +40,15 @@ _NO_TRUNCATE_LIMIT = 100_000_000
 _TIMEOUT_SECONDS = 90
 # the free tier allows one request per second, so leave a small margin above that
 _MIN_SECONDS_BETWEEN_REQUESTS = 1.2
+
+
+def latest_before_deadline(deadline: time) -> str:
+    """The gridstatus.io publish time filter for the forecast that stood at the bid deadline.
+
+    For each interval it selects the latest forecast published at or before the deadline on
+    the local day before delivery, the information a day-ahead bidder actually had.
+    """
+    return f"latest_before:-1 day@{deadline:%H:%M:%S}"
 
 
 def _dotenv_value(name: str, path: Path) -> str | None:
@@ -105,30 +114,33 @@ class GridStatusClient:
         return cls(require_key(env_name), **kwargs)
 
     def _throttle(self) -> None:
-        gap = time.monotonic() - self._last_request
+        gap = clock.monotonic() - self._last_request
         if gap < self._min_gap:
-            time.sleep(self._min_gap - gap)
-        self._last_request = time.monotonic()
+            clock.sleep(self._min_gap - gap)
+        self._last_request = clock.monotonic()
 
     def query(
         self,
         dataset: str,
-        start: date,
-        end: date,
+        start: pd.Timestamp,
+        end: pd.Timestamp,
         *,
         filter_column: str | None = None,
         filter_values: list[str] | None = None,
+        publish_time: str | None = None,
         page_size: int = _MAX_PAGE_SIZE,
     ) -> pd.DataFrame:
-        """Every row of one dataset from start to end inclusive, following all pages.
+        """Every row of one dataset whose interval starts from start up to end, all pages.
 
-        The time bounds filter the interval start, both ends included. An optional column
-        filter restricts a column to a set of values with the in operator, which is how the
-        price datasets are held to the configured hubs instead of every settlement point.
+        The bounds are timezone aware instants, start included and end excluded. An optional
+        column filter restricts a column to a set of values with the in operator, which is how
+        the price datasets are held to the configured hubs instead of every settlement point.
+        An optional publish time filter picks one forecast vintage per interval, read on the
+        market's local clock so a cutoff such as 10:00 follows daylight saving.
         """
         params: dict[str, object] = {
             "start_time": start.isoformat(),
-            "end_time": f"{end.isoformat()}T23:59:59Z",
+            "end_time": end.isoformat(),
             "limit": _NO_TRUNCATE_LIMIT,
             "page_size": page_size,
         }
@@ -136,6 +148,9 @@ class GridStatusClient:
             params["filter_column"] = filter_column
             params["filter_value"] = ",".join(filter_values)
             params["filter_operator"] = "in"
+        if publish_time:
+            params["publish_time"] = publish_time
+            params["timezone"] = "market"
 
         rows: list[dict] = []
         page = 1
