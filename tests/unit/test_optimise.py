@@ -30,11 +30,7 @@ def _battery(
             initial_soc_frac=soc,
             cycles_per_day_cap=cycles_cap,
         ),
-        cost=CostSpec(
-            cycling_cost_per_mwh=cyc,
-            pack_cost_per_kwh=200.0,
-            cycle_life_at_80pct_dod=1000,
-        ),
+        cost=CostSpec(cycling_cost_per_mwh=cyc),
     )
 
 

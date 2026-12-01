@@ -27,7 +27,7 @@ from ercot_bess.forecast.evaluate import (
     walk_forward_folds,
 )
 from ercot_bess.forecast.metrics import build_metrics, mae, smape
-from ercot_bess.forecast.models import NaiveWeek, SeasonalDow
+from ercot_bess.forecast.models import AsinhMedianScaler, LearPerHour, NaiveWeek, SeasonalDow
 from ercot_bess.forecast.schema import (
     ALL_HOURS,
     FORECASTS_COLUMNS,
@@ -46,8 +46,12 @@ pytestmark = pytest.mark.forecast
 
 _PRIMARY = "HB_HUBAVG"
 _REGIME = "swcap5000"
-# a Monday so the local day of week is predictable from the day offset
-_START_LOCAL = pd.Timestamp("2024-01-01", tz="America/Chicago")
+# a Monday after the spring clock change, so every day has 24 hours and the local day of week is
+# predictable from the day offset
+_START_LOCAL = pd.Timestamp("2024-03-11", tz="America/Chicago")
+# LEAR gives each hour 151 inputs, so it needs more than 152 days of training
+_N_DAYS = 176
+_MIN_TRAIN = 160
 
 
 def _matrix(n_days: int = 50, seed: int = 0, noise: float = 1.5) -> pd.DataFrame:
@@ -88,18 +92,20 @@ def _matrix(n_days: int = 50, seed: int = 0, noise: float = 1.5) -> pd.DataFrame
     return frame
 
 
-# the synthetic matrix starts on 8 January 2024, after the seven day lag warm up, so 12 February
-# is the first day with 35 days of history before it
-_BACKTEST = (date(2024, 2, 12), date(2024, 2, 19))
+# the 176 day matrix starts on 18 March after the seven day lag warm up, so 25 August is the first
+# day with 160 days of history before it, and 2 September is its last day
+_BACKTEST = (date(2024, 8, 25), date(2024, 9, 2))
 
 
-def _small_cfg(min_train: int = 35, window: int = 35, step: int = 1, backtest=_BACKTEST):
+def _small_cfg(
+    min_train: int = _MIN_TRAIN, window: int = 400, step: int = 1, backtest=_BACKTEST
+):
     cfg = load_config()
     cfg.model.calibration.min_train_days = min_train
     cfg.model.calibration.window_days = window
     cfg.model.calibration.recalibrate_every_days = step
     cfg.data.window = Window(
-        data_start=date(2024, 1, 1),
+        data_start=_START_LOCAL.date(),
         data_end=backtest[1],
         backtest_start=backtest[0],
         backtest_end=backtest[1],
@@ -110,7 +116,7 @@ def _small_cfg(min_train: int = 35, window: int = 35, step: int = 1, backtest=_B
 @pytest.fixture(scope="module")
 def evaluated():
     cfg = _small_cfg()
-    matrix = _matrix(n_days=50, seed=0)
+    matrix = _matrix(n_days=_N_DAYS, seed=0)
     forecasts = evaluate(matrix, cfg)
     metrics = build_metrics(forecasts)
     return matrix, cfg, forecasts, metrics
@@ -264,7 +270,64 @@ def test_learned_models_have_a_lower_pooled_error_than_naive(evaluated):
 
 
 def test_evaluate_is_reproducible_under_the_seed():
-    matrix = _matrix(n_days=45, seed=0)
-    first = evaluate(matrix.copy(), _small_cfg())
-    second = evaluate(matrix.copy(), _small_cfg())
+    matrix = _matrix(n_days=_N_DAYS, seed=0)
+    two_days = (date(2024, 9, 1), date(2024, 9, 2))
+    first = evaluate(matrix.copy(), _small_cfg(backtest=two_days))
+    second = evaluate(matrix.copy(), _small_cfg(backtest=two_days))
     pd.testing.assert_frame_equal(first, second)
+
+
+def test_asinh_median_scaler_round_trips_and_damps_a_spike():
+    prices = np.array([[20.0], [25.0], [30.0], [35.0], [2000.0]])
+    scaler = AsinhMedianScaler().fit(prices)
+    scaled = scaler.transform(prices)
+    np.testing.assert_allclose(scaler.inverse(scaled), prices)
+    # the spike sits 1,970 dollars above the median but only about six units out after it
+    assert scaled[2, 0] == pytest.approx(0.0)
+    assert scaled[4, 0] < 7.0
+
+
+def test_asinh_median_scaler_leaves_a_flat_column_finite():
+    flat = np.full((4, 1), 10.0)
+    scaled = AsinhMedianScaler().fit(flat).transform(flat)
+    assert np.all(scaled == 0.0)
+
+
+def test_lear_never_sees_the_prices_of_the_day_it_forecasts():
+    cfg = load_config()
+    matrix = _matrix(n_days=_N_DAYS, seed=5)
+    last_day = matrix[DELIVERY_DATE].max()
+    train = matrix[matrix[DELIVERY_DATE] < last_day]
+    test = matrix[matrix[DELIVERY_DATE] == last_day]
+    model = LearPerHour(cfg.model).fit(train)
+    # wildly different realised prices for the forecast day must not move the forecast
+    altered = test.assign(**{TARGET: test[TARGET] * 50.0 + 1000.0})
+    np.testing.assert_array_equal(model.predict(test), model.predict(altered))
+
+
+def test_lear_maps_each_forecast_back_to_its_own_row():
+    cfg = load_config()
+    matrix = _matrix(n_days=_N_DAYS, seed=6)
+    last_day = matrix[DELIVERY_DATE].max()
+    model = LearPerHour(cfg.model).fit(matrix[matrix[DELIVERY_DATE] < last_day])
+    test = matrix[matrix[DELIVERY_DATE] == last_day]
+    shuffled = test.sample(frac=1.0, random_state=0)
+    by_hour = dict(zip(test[HOUR_OF_DAY], model.predict(test)))
+    expected = [by_hour[hour] for hour in shuffled[HOUR_OF_DAY]]
+    np.testing.assert_allclose(model.predict(shuffled), expected)
+
+
+def test_lear_lays_out_each_lag_day_across_all_24_hours():
+    cfg = load_config()
+    matrix = _matrix(n_days=20, seed=4)
+    day = pd.Timestamp("2024-03-25")
+    series, dummies, days = LearPerHour(cfg.model)._design(matrix[matrix[DELIVERY_DATE] == day])
+
+    yesterday = matrix[matrix[DELIVERY_DATE] == day - pd.Timedelta(1, "D")].sort_values(HOUR_OF_DAY)
+    # the first 24 inputs are the whole of the day before, so hour 5's model sees hour 20's price
+    np.testing.assert_allclose(series[0, :24], yesterday[TARGET].to_numpy())
+    # 151 inputs: 4 lag days and 2 forecasts across 24 hours, then 7 weekday dummies
+    assert series.shape[1] + dummies.shape[1] == 151
+    # 25 March 2024 is a Monday
+    assert list(dummies[0]) == [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    assert list(days) == [day]

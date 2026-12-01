@@ -24,6 +24,7 @@ import streamlit as st
 
 from ..backtest.build import (
     BACKTEST_NAME,
+    BY_MODEL_NAME,
     CONCENTRATION_NAME,
     SENSITIVITIES_NAME,
     read_backtest,
@@ -121,7 +122,7 @@ class DashboardData:
         return _read_backtest_cached(str(self._results_root))
 
     def sensitivities(self) -> pd.DataFrame:
-        """The annualised profit sweep across battery duration and cycling cost."""
+        """The annualised profit sweep across battery duration and the cycle limit."""
         self._require(self._results_root / f"{SENSITIVITIES_NAME}.parquet")
         return _read_summary_cached(str(self._results_root), SENSITIVITIES_NAME)
 
@@ -129,3 +130,8 @@ class DashboardData:
         """The profit concentration curve for both scenarios."""
         self._require(self._results_root / f"{CONCENTRATION_NAME}.parquet")
         return _read_summary_cached(str(self._results_root), CONCENTRATION_NAME)
+
+    def by_model(self) -> pd.DataFrame:
+        """What the configured battery earns when each forecast model drives it."""
+        self._require(self._results_root / f"{BY_MODEL_NAME}.parquet")
+        return _read_summary_cached(str(self._results_root), BY_MODEL_NAME)

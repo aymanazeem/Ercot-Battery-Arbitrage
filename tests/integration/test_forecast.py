@@ -39,7 +39,8 @@ pytestmark = pytest.mark.forecast
 
 _PRIMARY = "HB_HUBAVG"
 _REGIME = "swcap5000"
-_START_LOCAL = pd.Timestamp("2024-01-01", tz="America/Chicago")
+# after the spring clock change, so every day of the synthetic matrix has 24 hours
+_START_LOCAL = pd.Timestamp("2024-03-11", tz="America/Chicago")
 
 
 def _matrix(n_days: int, seed: int) -> pd.DataFrame:
@@ -83,17 +84,18 @@ def _matrix(n_days: int, seed: int) -> pd.DataFrame:
 @pytest.fixture
 def repo(tmp_path):
     cfg = load_config()
-    cfg.model.calibration.min_train_days = 35
-    cfg.model.calibration.window_days = 35
+    # LEAR gives each hour 151 inputs, so it needs more than 152 days of training
+    cfg.model.calibration.min_train_days = 160
+    cfg.model.calibration.window_days = 400
     cfg.model.calibration.recalibrate_every_days = 1
-    # the matrix starts on 8 January after the lag warm up, so 12 February has 35 days before it
+    # the matrix starts on 18 March after the lag warm up, so 25 August has 160 days before it
     cfg.data.window = Window(
-        data_start=date(2024, 1, 1),
-        data_end=date(2024, 2, 19),
-        backtest_start=date(2024, 2, 12),
-        backtest_end=date(2024, 2, 19),
+        data_start=date(2024, 3, 11),
+        data_end=date(2024, 8, 29),
+        backtest_start=date(2024, 8, 25),
+        backtest_end=date(2024, 8, 29),
     )
-    write_features(_matrix(50, 0), tmp_path / cfg.data.paths.features)
+    write_features(_matrix(172, 0), tmp_path / cfg.data.paths.features)
     return tmp_path, cfg
 
 

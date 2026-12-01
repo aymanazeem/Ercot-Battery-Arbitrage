@@ -17,7 +17,10 @@ from streamlit.testing.v1 import AppTest
 
 from ercot_bess.backtest.aggregate import CUMULATIVE_SHARE, DAY_SHARE, N_DAYS, USD_PER_KW_YEAR
 from ercot_bess.backtest.build import (
+    BY_MODEL_NAME,
     CONCENTRATION_NAME,
+    CYCLES_PER_DAY,
+    CYCLES_PER_DAY_CAP,
     SENSITIVITIES_NAME,
     write_backtest,
     write_summary,
@@ -161,7 +164,8 @@ def _sensitivities() -> pd.DataFrame:
             {
                 SETTLEMENT_POINT: _POINT,
                 views.DURATION_H: duration,
-                views.CYCLING_COST: 0.0,
+                CYCLES_PER_DAY_CAP: 1.0,
+                CYCLES_PER_DAY: 1.0,
                 SCENARIO: SCENARIO_FORECAST_DRIVEN,
                 N_DAYS: 30,
                 USD_PER_KW_YEAR: duration * 10.0,
@@ -193,6 +197,16 @@ def _seed(root: Path, forecasts: pd.DataFrame | None = None) -> None:
     write_backtest(_backtest(), results_root)
     write_summary(_sensitivities(), results_root, SENSITIVITIES_NAME)
     write_summary(_concentration(), results_root, CONCENTRATION_NAME)
+    by_model = pd.DataFrame(
+        {
+            SETTLEMENT_POINT: [_POINT],
+            MODEL: [MODEL_LIGHTGBM],
+            N_DAYS: [30],
+            USD_PER_KW_YEAR: [25.0],
+            CAPTURE_RATE: [_CAPTURE],
+        }
+    )
+    write_summary(by_model, results_root, BY_MODEL_NAME)
 
 
 def _run(root: Path, monkeypatch) -> AppTest:
@@ -212,6 +226,8 @@ def test_the_app_renders_every_view_against_the_seeded_tables(tmp_path, monkeypa
     assert app.title[0].value == "ERCOT battery arbitrage dashboard"
     assert any("Data from [Grid Status]" in caption.value for caption in app.caption)
     assert len(app.tabs) == 4
+    # the results tab shows the duration sweep and the earnings of each forecast model
+    assert len(app.dataframe) == 2
 
 
 def test_the_displayed_numbers_equal_the_stored_values(tmp_path, monkeypatch):

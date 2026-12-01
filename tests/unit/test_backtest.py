@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from ercot_bess.backtest.aggregate import annual_summary
 from ercot_bess.backtest.engine import (
     RegimeError,
     capture_rate,
@@ -21,9 +22,12 @@ from ercot_bess.backtest.engine import (
 )
 from ercot_bess.backtest.schema import (
     CAPTURE_RATE,
+    EQUIV_FULL_CYCLES,
+    PROFIT,
     SCENARIO,
     SCENARIO_CEILING,
     SCENARIO_FORECAST_DRIVEN,
+    enforce_backtest_schema,
 )
 from ercot_bess.config import BatteryConfig, BatterySpec, CostSpec, load_config
 from ercot_bess.features.schema import (
@@ -68,11 +72,7 @@ def _battery(
             initial_soc_frac=soc,
             cycles_per_day_cap=None,
         ),
-        cost=CostSpec(
-            cycling_cost_per_mwh=cyc,
-            pack_cost_per_kwh=200.0,
-            cycle_life_at_80pct_dod=1000,
-        ),
+        cost=CostSpec(cycling_cost_per_mwh=cyc),
     )
 
 
@@ -291,6 +291,41 @@ def test_run_backtest_requires_a_realised_price_for_every_forecast_hour():
     da_prices = da_prices.iloc[1:].reset_index(drop=True)
     with pytest.raises(ValueError, match="realised day ahead price"):
         run_backtest(forecasts, da_prices, _cfg(_battery()))
+
+
+def test_the_cycle_limit_binds_on_a_two_peak_day():
+    # two cheap nights and two dear evenings, worth a full cycle each without a limit
+    prices = [10.0] * 3 + [90.0] * 3 + [30.0] * 6 + [10.0] * 3 + [90.0] * 3 + [30.0] * 6
+    free = run_day(prices, prices, _battery())
+    limited_battery = _battery()
+    limited_battery = limited_battery.model_copy(
+        update={"battery": limited_battery.battery.model_copy(update={"cycles_per_day_cap": 1.0})}
+    )
+    limited = run_day(prices, prices, limited_battery)
+    assert free.ceiling.equiv_full_cycles > 1.5
+    assert limited.ceiling.equiv_full_cycles <= 1.0 + TOL
+    assert limited.ceiling.profit_usd < free.ceiling.profit_usd
+
+
+def test_period_capture_is_the_ratio_of_total_profits():
+    # a rich day and a quiet day: the mean of the daily ratios is 0.5, the totals give 91 of 110
+    days = [pd.Timestamp("2025-01-01")] * 2 + [pd.Timestamp("2025-01-02")] * 2
+    frame = enforce_backtest_schema(
+        pd.DataFrame(
+            {
+                DELIVERY_DATE: days,
+                SCENARIO: [SCENARIO_CEILING, SCENARIO_FORECAST_DRIVEN] * 2,
+                SETTLEMENT_POINT: [_PRIMARY] * 4,
+                PROFIT: [100.0, 90.0, 10.0, 1.0],
+                EQUIV_FULL_CYCLES: [1.0] * 4,
+                CAPTURE_RATE: [np.nan, 0.9, np.nan, 0.1],
+            }
+        )
+    )
+    annual = annual_summary(frame)
+    operator = annual[annual[SCENARIO] == SCENARIO_FORECAST_DRIVEN]
+    assert operator[CAPTURE_RATE].iloc[0] == pytest.approx(91.0 / 110.0)
+    assert annual[annual[SCENARIO] == SCENARIO_CEILING][CAPTURE_RATE].isna().all()
 
 
 def test_run_backtest_needs_rows_for_the_chosen_model():

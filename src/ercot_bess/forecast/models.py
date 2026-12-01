@@ -1,24 +1,24 @@
 """The four day ahead price forecasters, two baselines and two learned models.
 
 The baselines come first, because a model that cannot beat last week same hour is not useful.
-The LEAR model uses the classic design of one Lasso per hour of the day. The LightGBM model is
-one pooled tree ensemble that takes the hour as a feature. Every model has the same fit and
-predict methods, so the walk forward code treats them the same.
+The LEAR model follows the published benchmark design of one LASSO per hour of the day. The
+LightGBM model is one pooled tree ensemble that takes the hour as a feature. Every model has the
+same fit and predict methods, so the walk forward code treats them the same.
 """
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 import pandas as pd
-from sklearn.compose import ColumnTransformer
-from sklearn.linear_model import LassoLarsIC
-from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OneHotEncoder, StandardScaler
+from sklearn.exceptions import ConvergenceWarning
+from sklearn.linear_model import Lasso, LassoLarsIC
 
 from ..config import ModelConfig
 from ..features.schema import (
     DAY_OF_WEEK,
-    HOLIDAY_FLAG,
+    DELIVERY_DATE,
     HOUR_OF_DAY,
     MONTH,
     TARGET,
@@ -91,56 +91,90 @@ class SeasonalDow(ForecastModel):
         return np.asarray(values, dtype=float)
 
 
-def _lear_numeric_features() -> list[str]:
-    return [price_lag_name(1), price_lag_name(2), price_lag_name(3), price_lag_name(7)]
+# the 75th percentile of the standard normal, which turns a median absolute deviation into a
+# standard deviation for normally distributed data
+_MAD_TO_SD = 0.6745
+_LARS_MAX_ITER = 2500
+
+
+class AsinhMedianScaler:
+    """Centre on the median, scale by the median absolute deviation, then apply asinh.
+
+    This is the variance stabilising transformation the LEAR benchmark uses. The asinh grows
+    like a logarithm for large values but is defined for negative prices, so a spike no longer
+    dominates a linear fit. A column with no spread is left unscaled rather than divided by zero.
+    """
+
+    def fit(self, values: np.ndarray) -> AsinhMedianScaler:
+        self._median = np.median(values, axis=0)
+        mad = np.median(np.abs(values - self._median), axis=0) / _MAD_TO_SD
+        self._scale = np.where(mad > 0.0, mad, 1.0)
+        return self
+
+    def transform(self, values: np.ndarray) -> np.ndarray:
+        return np.arcsinh((values - self._median) / self._scale)
+
+    def inverse(self, values: np.ndarray) -> np.ndarray:
+        return np.sinh(values) * self._scale + self._median
 
 
 class LearPerHour(ForecastModel):
-    """Classic LEAR, a separate Lasso fitted for each of the twenty four hours."""
+    """The LEAR benchmark of Lago et al. (2021), one LASSO for each hour of the delivery day.
+
+    Every hour's model sees the same inputs for its day: the 24 hourly prices one, two, three
+    and seven days earlier, the 24 hourly values of each exogenous forecast for the delivery day,
+    and seven weekday dummies. Prices and forecasts pass through the asinh median transformation.
+    Each hour's penalty is picked by the Akaike information criterion with LARS, then the LASSO
+    is refitted with it, as in the benchmark's reference code. The benchmark also feeds in the
+    forecasts of the day before and the week before, which this version leaves out.
+    """
 
     name = MODEL_LEAR
 
     def __init__(self, model: ModelConfig) -> None:
-        exogenous = list(model.features.exogenous)
-        self._features = [*_lear_numeric_features(), HOLIDAY_FLAG, DAY_OF_WEEK, MONTH, *exogenous]
-        self._numeric = [*_lear_numeric_features(), *exogenous]
-        self._by_hour: dict[int, Pipeline] = {}
-        self._default = 0.0
+        self._series = [
+            *(price_lag_name(lag) for lag in model.features.price_lag_days),
+            *model.features.exogenous,
+        ]
+        self._by_hour: dict[int, Lasso] = {}
 
-    def _pipeline(self) -> Pipeline:
-        # drop one level from each dummy block so it does not just repeat the intercept
-        encoder = OneHotEncoder(
-            categories=[_DOW_CATEGORIES, _MONTH_CATEGORIES],
-            drop="first",
-            sparse_output=False,
-        )
-        columns = ColumnTransformer(
-            [
-                ("dummies", encoder, [DAY_OF_WEEK, MONTH]),
-                ("flags", "passthrough", [HOLIDAY_FLAG]),
-                ("scale", StandardScaler(), self._numeric),
-            ]
-        )
-        return Pipeline([("columns", columns), ("lasso", LassoLarsIC(criterion="aic"))])
+    def _design(self, frame: pd.DataFrame) -> tuple[np.ndarray, np.ndarray, pd.Index]:
+        """One row per delivery day: the series across its 24 hours, then the weekday dummies."""
+        wide = frame.pivot(index=DELIVERY_DATE, columns=HOUR_OF_DAY, values=self._series)
+        wide = wide.reindex(columns=pd.MultiIndex.from_product([self._series, _HOUR_CATEGORIES]))
+        weekday = frame.groupby(DELIVERY_DATE)[DAY_OF_WEEK].first().reindex(wide.index)
+        dummies = (weekday.to_numpy()[:, None] == np.array(_DOW_CATEGORIES)[None, :]).astype(float)
+        return wide.to_numpy(dtype=float), dummies, wide.index
 
     def fit(self, train: pd.DataFrame) -> LearPerHour:
+        series, dummies, days = self._design(train)
+        prices = train.pivot(index=DELIVERY_DATE, columns=HOUR_OF_DAY, values=TARGET)
+        prices = prices.reindex(index=days, columns=_HOUR_CATEGORIES).to_numpy(dtype=float)
+        self._inputs = AsinhMedianScaler().fit(series)
+        self._targets = AsinhMedianScaler().fit(prices)
+        design = np.hstack([self._inputs.transform(series), dummies])
+        target = self._targets.transform(prices)
         self._by_hour = {}
-        for hour, group in train.groupby(HOUR_OF_DAY):
-            pipe = self._pipeline()
-            pipe.fit(group[self._features], group[TARGET])
-            self._by_hour[int(hour)] = pipe
-        self._default = float(train[TARGET].mean())
+        with warnings.catch_warnings():
+            # the refit stops at the reference code's iteration limit, often before coordinate
+            # descent fully settles, and LARS warns when it drops a near duplicate input; both
+            # are expected with these highly correlated hourly inputs
+            for message in ("Objective did not converge", "Regressors in active set degenerate"):
+                warnings.filterwarnings("ignore", message=message, category=ConvergenceWarning)
+            for hour in _HOUR_CATEGORIES:
+                alpha = LassoLarsIC(criterion="aic", max_iter=_LARS_MAX_ITER)
+                alpha = alpha.fit(design, target[:, hour]).alpha_
+                lasso = Lasso(alpha=alpha, max_iter=_LARS_MAX_ITER)
+                self._by_hour[hour] = lasso.fit(design, target[:, hour])
         return self
 
     def predict(self, test: pd.DataFrame) -> np.ndarray:
-        frame = test.reset_index(drop=True)
-        hours = frame[HOUR_OF_DAY].to_numpy()
-        preds = np.full(len(frame), self._default, dtype=float)
-        for hour, pipe in self._by_hour.items():
-            mask = hours == hour
-            if mask.any():
-                preds[mask] = pipe.predict(frame.loc[mask, self._features])
-        return preds
+        series, dummies, days = self._design(test)
+        design = np.hstack([self._inputs.transform(series), dummies])
+        scaled = np.column_stack([self._by_hour[hour].predict(design) for hour in _HOUR_CATEGORIES])
+        by_day = pd.DataFrame(self._targets.inverse(scaled), index=days, columns=_HOUR_CATEGORIES)
+        rows = zip(test[DELIVERY_DATE].to_numpy(), test[HOUR_OF_DAY].to_numpy())
+        return np.array([by_day.at[day, int(hour)] for day, hour in rows], dtype=float)
 
 
 class LightGbmPooled(ForecastModel):

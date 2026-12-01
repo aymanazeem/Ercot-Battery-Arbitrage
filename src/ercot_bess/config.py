@@ -30,8 +30,6 @@ class BatterySpec(_Strict):
 
 class CostSpec(_Strict):
     cycling_cost_per_mwh: float
-    pack_cost_per_kwh: float
-    cycle_life_at_80pct_dod: int
 
 
 class BatteryConfig(_Strict):
