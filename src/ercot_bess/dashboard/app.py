@@ -177,8 +177,19 @@ def _render_results(data: DashboardData, cfg: Config, point: str) -> None:
     if table.empty:
         st.info("the results are not built yet, run the pipeline first.")
         return
-    st.markdown("Annualised profit per kW year across duration, scenario, and cycling cost")
+    st.markdown("Annualised profit per kW year across duration, scenario, and cycle limit")
     st.dataframe(table)
+    try:
+        by_model = views.earnings_by_model(data.by_model(), point)
+    except DashboardDataMissing:
+        by_model = None
+    if by_model is not None and not by_model.empty:
+        st.markdown("What the same battery earns when each forecast model drives it")
+        st.dataframe(by_model)
+        st.caption(
+            f"{MODEL_LIGHTGBM} drives the headline operator, chosen before the backtest; the "
+            "other rows show what each forecast would have earned with the same battery."
+        )
     for scenario, label in _SCENARIO_LABELS:
         curve = views.concentration_curve(concentration, point, scenario)
         if curve.empty:

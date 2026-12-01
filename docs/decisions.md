@@ -19,7 +19,7 @@ This file records the main choices behind the study: what I decided, what I cons
 **Evidence.**
 - The data quality report shows every load forecast was published half an hour before the deadline (ERCOT's 09:30 posting) and every temperature file four to five hours before it (the 5am file).
 - The 14:30 forecast differs from the 09:30 one by 570 MW an hour on average, and by up to 8,262 MW.
-- The late forecast is worth little. In a sensitivity run that swaps it in, breaking the rule on purpose, LightGBM's mean error over 1 January to 29 November 2025 is $11.92 per MWh, against $11.91 with the 10:00 inputs, and LEAR's is $12.46 against $12.30. The two baselines use no forecasts and score the same either way. So the rule matters for honesty more than for the numbers.
+- The late forecast is worth little. In a sensitivity run that swaps it in, breaking the rule on purpose, LightGBM's mean error over 1 January to 29 November 2025 is $11.92 per MWh, against $11.91 with the 10:00 inputs, and LEAR's is $7.76 against $7.73. The two baselines use no forecasts and score the same either way. So the rule matters for honesty more than for the numbers.
 - Tests cover a forecast published exactly at the deadline (kept), half an hour after it (refused), one with no publish time (refused), and deadlines either side of the clock changes.
 
 **Trade-offs.**
@@ -48,6 +48,70 @@ This file records the main choices behind the study: what I decided, what I cons
 **Alternatives.** Requiring 365 days of training would mean starting the data a week before the study window, because 1 January 2025 has 357 days of history before it: 2024 less its first week, which the seven-day price lag needs, and its two clock change days.
 
 **Trade-offs.** The first forecasts train on slightly less than a full year, so the first week of January is the one stretch of the calendar they have not seen.
+
+## The headline battery cycles at most once a day
+
+**Decision.** The headline battery may move at most one full cycle of energy a day: the energy it takes in plus the energy it gives out is at most twice its capacity. It pays no extra wear cost per MWh. The same battery with no limit is a sensitivity.
+
+**Why.** Grid batteries are warranted for about one cycle a day. The US Department of Energy's [2022 Grid Energy Storage Technology Cost and Performance Assessment](https://www.energy.gov/sites/default/files/2022-09/2022%20Grid%20Energy%20Storage%20Technology%20Cost%20and%20Performance%20Assessment.pdf) notes that "most warranties limit the user to one full 100% DOD equivalent cycle per day". NREL's battery cost projections set the maintenance budget that offsets wear for "approximately one cycle per day", and warn it "might not be sufficient" at much higher cycling ([Cole and Karmakar, 2023](https://docs.nlr.gov/docs/fy23osti/85332.pdf)). With no limit, the optimiser runs the 2-hour battery about two cycles a day, wear its warranty and cost assumptions do not cover.
+
+**Alternatives.**
+- **No limit**, kept as the sensitivity. It earns more on paper by using the battery up faster.
+- **A wear cost per MWh.** This needs a replacement cost and a cycle life. Published cycle lives for lithium iron phosphate cells run from about 2,500 to 6,250 cycles at 80% depth of discharge (DOE 2022), and pack prices move quickly, so any single figure would be a placeholder.
+- **A yearly budget of 365 cycles shared across days.** It is closer to how warranties count, but it links the days, which a day-by-day schedule cannot do. The daily limit is slightly stricter, since a real operator could save cycles for the best days.
+
+**Evidence.** With the limit, the 2-hour battery averages one cycle a day. Its ceiling falls from $39.48 to $33.72 per kW-year and the LightGBM operator's profit from $27.97 to $25.26, so the capture rate rises from 70.8% to 74.9%. The limit removes $5.76 of the ceiling's profit but only $2.71 of the operator's: second cycles are where the forecast does worst.
+
+**Trade-offs.** The limit ignores calendar ageing and the slow loss of capacity over a battery's life.
+
+## LEAR follows the published benchmark
+
+**Decision.** The LEAR model follows the open benchmark of [Lago, Marcjasz, De Schutter and Weron (2021)](https://doi.org/10.1016/j.apenergy.2021.116983): one LASSO regression for each hour of the day, every hour seeing the same 151 inputs, which are:
+- all 24 hourly prices one, two, three and seven days earlier;
+- the delivery day's 24 hourly load and temperature forecasts;
+- seven weekday dummies.
+
+Prices and forecasts pass through the asinh transformation after centring on the median and scaling by the median absolute deviation. Each hour's penalty is chosen by the Akaike information criterion with LARS, then the LASSO is refitted with it, and the model is retrained every day on all earlier days.
+
+**Why.** The study measures LightGBM against LEAR as a published reference, so LEAR has to be the published design. Two things make it strong: every hour's model sees the whole price curve of the earlier days, and the asinh transformation stops a price spike from dominating a linear fit.
+
+**Alternatives.** A per-hour LASSO that sees only the same hour of earlier days, with prices standardised in the usual way, is simpler but lacks both of those strengths.
+
+**Departures from the benchmark.**
+- It feeds in only the delivery day's forecasts; the benchmark also uses the forecasts of the day before and the week before.
+- It trains on one expanding window. The benchmark averages four models trained on 56, 84, 1,092 and 1,456 days, which this data is too short for.
+- It runs on scikit-learn 1.9. The benchmark's reference code ran on an older version whose LARS normalised inputs by default; newer versions estimate the noise variance by least squares, which is why each fit needs more training days than inputs. The same calls can choose a different penalty.
+
+**Evidence.** Over the backtest, LEAR's mean error is $7.75 per MWh, 0.56 of the naive baseline's, against $11.91 for LightGBM and $12.09 for the weekday-and-hour average. Driving the headline battery, LEAR's forecast captures 92.4% of the perfect-foresight profit, against 74.9% for LightGBM's.
+
+**Trade-offs.** It needs more than 152 days of training for each fit. On 29% of the hourly fits, the LASSO refit reaches the reference code's limit of 2,500 iterations before it has fully settled, because the hourly inputs are highly correlated; I keep the reference limit.
+
+## The operator keeps LightGBM, chosen before the backtest
+
+**Decision.** The headline operator schedules the battery from LightGBM's forecast, the model the project set out to test. A separate table shows what the same battery earns when each forecast drives it.
+
+**Why.** Choosing the headline model because it did best in the backtest would choose on the test period itself and flatter the result. A fair choice needs a validation period before the backtest, and the data window is too short to give one alongside a year of training.
+
+**Evidence.** With the same battery, limited to one cycle a day, the operator earns per kW-year:
+
+| Forecast | $/kW-year | Capture |
+|---|---|---|
+| LEAR | 31.17 | 92.4% |
+| Naive, the same hour a week earlier | 27.15 | 80.5% |
+| LightGBM, the headline | 25.26 | 74.9% |
+| Average for the same weekday and hour | 23.77 | 70.5% |
+
+The ranking differs from the forecast errors: the naive forecast has the largest mean error but earns more than LightGBM. A battery's profit depends on which hours it buys and sells in, not on the size of the average miss. The naive forecast ranks a day's hours less well overall than LightGBM, and finds fewer of the two cheapest hours (46% against 52%), but it finds more of the two dearest hours, where the battery sells: 66% against 63%. LEAR finds 78% of the dearest and 59% of the cheapest.
+
+**Trade-offs.** The headline understates what a better forecast earns, by a wide margin. The table makes the difference visible, and the README says so beside the headline.
+
+## Capture is the ratio of total profits
+
+**Decision.** The capture rate for a month, a year or the whole backtest is the operator's total profit over the ceiling's total profit. Each day's own ratio stays in the daily table.
+
+**Why.** A day should count in proportion to what it could earn. An average of daily ratios weighs a quiet day, where the ceiling earns a few dollars and the ratio swings widely, as much as a volatile day that carries much of the year's profit.
+
+**Evidence.** Over the backtest, the operator's total is 74.9% of the ceiling's; the average of the daily ratios is 72.3%.
 
 ## Prices committed from gridstatus.io, forecasts kept local
 

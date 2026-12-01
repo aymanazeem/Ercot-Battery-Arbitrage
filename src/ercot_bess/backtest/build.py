@@ -13,7 +13,7 @@ import pandas as pd
 
 from ..config import BatteryConfig, Config
 from ..forecast.build import read_forecasts as _read_forecasts_table
-from ..forecast.schema import MODEL_LIGHTGBM
+from ..forecast.schema import MODEL, MODEL_LIGHTGBM
 from ..validate.build import read_processed as _read_processed
 from .aggregate import (
     N_DAYS,
@@ -25,6 +25,10 @@ from .aggregate import (
 )
 from .engine import run_backtest
 from .schema import (
+    CAPTURE_RATE,
+    CEILING_MIN,
+    EQUIV_FULL_CYCLES,
+    PROFIT,
     SCENARIO,
     SCENARIO_CEILING,
     SCENARIO_FORECAST_DRIVEN,
@@ -38,8 +42,14 @@ ANNUAL_NAME = "backtest_annual"
 ANNUALISED_NAME = "backtest_annualised_per_kw_year"
 CONCENTRATION_NAME = "backtest_concentration"
 SENSITIVITIES_NAME = "backtest_sensitivities"
+BY_MODEL_NAME = "backtest_by_model"
 
 DA_PRICES_NAME = "da_prices"
+
+# columns of the sensitivity table, beside the settlement point, scenario, days and profit
+DURATION_H = "duration_h"
+CYCLES_PER_DAY_CAP = "cycles_per_day_cap"
+CYCLES_PER_DAY = "cycles_per_day"
 
 # the duration sweep, the two hour default flanked by one and four hours
 _DURATIONS_H = (1.0, 2.0, 4.0)
@@ -103,21 +113,13 @@ def build_summaries(backtest: pd.DataFrame, battery: BatteryConfig) -> dict[str,
     }
 
 
-def derived_cycling_cost_per_mwh(cost) -> float:
-    """A rough cycling cost per MWh worked out from pack cost and cycle life.
-
-    A full cycle is valued at pack cost divided by cycle life. This turns that into a cost
-    per MWh discharged so it enters the same objective the optimiser and settlement use.
-    """
-    return cost.pack_cost_per_kwh * 1000.0 / cost.cycle_life_at_80pct_dod
-
-
 def _battery_variant(
-    battery: BatteryConfig, duration_h: float, cycling_cost: float
+    battery: BatteryConfig, duration_h: float, cycles_per_day_cap: float | None
 ) -> BatteryConfig:
-    spec = battery.battery.model_copy(update={"duration_h": duration_h})
-    cost = battery.cost.model_copy(update={"cycling_cost_per_mwh": cycling_cost})
-    return battery.model_copy(update={"battery": spec, "cost": cost})
+    spec = battery.battery.model_copy(
+        update={"duration_h": duration_h, "cycles_per_day_cap": cycles_per_day_cap}
+    )
+    return battery.model_copy(update={"battery": spec})
 
 
 def sensitivity_summary(
@@ -126,31 +128,64 @@ def sensitivity_summary(
     cfg: Config,
     model: str = MODEL_LIGHTGBM,
 ) -> pd.DataFrame:
-    """Annualised profit across the duration sweep with and without a cycling cost.
+    """Annualised profit across the duration sweep, with the configured cycle limit and without.
 
-    This is the parameter sensitivity sweep, so the value of duration and the effect of the
-    cycling cost are both visible in one table.
+    This is the parameter sensitivity sweep, so the value of duration and the cost of the cycle
+    limit are both visible in one table. A battery with no limit has a missing cap.
     """
-    derived = derived_cycling_cost_per_mwh(cfg.battery.cost)
+    caps = list(dict.fromkeys([cfg.battery.battery.cycles_per_day_cap, None]))
     records = []
     for duration_h in _DURATIONS_H:
-        for cycling_cost in (0.0, derived):
-            variant = _battery_variant(cfg.battery, duration_h, cycling_cost)
+        for cap in caps:
+            variant = _battery_variant(cfg.battery, duration_h, cap)
             variant_cfg = cfg.model_copy(update={"battery": variant})
             result = run_backtest(forecasts, da_prices, variant_cfg, model)
+            cycles = result.groupby([SETTLEMENT_POINT, SCENARIO])[EQUIV_FULL_CYCLES].mean()
             for scenario in (SCENARIO_CEILING, SCENARIO_FORECAST_DRIVEN):
                 per_kw = annualise_per_kw_year(result, variant, scenario)
                 for _, row in per_kw.iterrows():
                     records.append(
                         {
                             SETTLEMENT_POINT: row[SETTLEMENT_POINT],
-                            "duration_h": duration_h,
-                            "cycling_cost_per_mwh": cycling_cost,
+                            DURATION_H: duration_h,
+                            CYCLES_PER_DAY_CAP: float("nan") if cap is None else cap,
                             SCENARIO: scenario,
                             N_DAYS: int(row[N_DAYS]),
                             USD_PER_KW_YEAR: float(row[USD_PER_KW_YEAR]),
+                            CYCLES_PER_DAY: float(cycles[(row[SETTLEMENT_POINT], scenario)]),
                         }
                     )
+    return pd.DataFrame.from_records(records)
+
+
+def by_model_summary(
+    forecasts: pd.DataFrame, da_prices: pd.DataFrame, cfg: Config
+) -> pd.DataFrame:
+    """The configured battery driven by each forecast model in turn, per kW year and capture.
+
+    The headline operator uses one model chosen before the backtest. This table shows what every
+    model would have earned with the same battery, so a more accurate forecast can be seen to
+    earn more, or not, without picking the headline model by its backtest result.
+    """
+    records = []
+    for model in sorted(forecasts[MODEL].unique()):
+        result = run_backtest(forecasts, da_prices, cfg, model)
+        totals = result.groupby([SETTLEMENT_POINT, SCENARIO])[PROFIT].sum()
+        per_kw = annualise_per_kw_year(result, cfg.battery, SCENARIO_FORECAST_DRIVEN)
+        for _, row in per_kw.iterrows():
+            point = row[SETTLEMENT_POINT]
+            ceiling = totals[(point, SCENARIO_CEILING)]
+            records.append(
+                {
+                    SETTLEMENT_POINT: point,
+                    MODEL: model,
+                    N_DAYS: int(row[N_DAYS]),
+                    USD_PER_KW_YEAR: float(row[USD_PER_KW_YEAR]),
+                    CAPTURE_RATE: totals[(point, SCENARIO_FORECAST_DRIVEN)] / ceiling
+                    if ceiling > CEILING_MIN
+                    else float("nan"),
+                }
+            )
     return pd.DataFrame.from_records(records)
 
 
@@ -162,11 +197,16 @@ def run_backtest_to_disk(
     write: bool = True,
     sensitivities: bool = True,
 ) -> tuple[pd.DataFrame, dict[str, pd.DataFrame], pd.DataFrame | None]:
-    """Read the inputs, run the daily backtest and its summaries, and optionally write them."""
+    """Read the inputs, run the daily backtest and its summaries, and optionally write them.
+
+    With sensitivities on, the duration and cycle limit sweep and the by model comparison are
+    built and written too.
+    """
     forecasts, da_prices = read_backtest_inputs(cfg, repo_root)
     backtest = run_backtest(forecasts, da_prices, cfg, model)
     summaries = build_summaries(backtest, cfg.battery)
     sens = sensitivity_summary(forecasts, da_prices, cfg, model) if sensitivities else None
+    by_model = by_model_summary(forecasts, da_prices, cfg) if sensitivities else None
     if write:
         results_root = repo_root / cfg.data.paths.results
         write_backtest(backtest, results_root)
@@ -174,4 +214,5 @@ def run_backtest_to_disk(
             write_summary(frame, results_root, name)
         if sens is not None:
             write_summary(sens, results_root, SENSITIVITIES_NAME)
+            write_summary(by_model, results_root, BY_MODEL_NAME)
     return backtest, summaries, sens

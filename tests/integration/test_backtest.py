@@ -14,13 +14,19 @@ from ercot_bess.backtest.build import (
     ANNUAL_NAME,
     ANNUALISED_NAME,
     BACKTEST_NAME,
+    BY_MODEL_NAME,
     CONCENTRATION_NAME,
+    CYCLES_PER_DAY,
+    CYCLES_PER_DAY_CAP,
     DA_PRICES_NAME,
+    DURATION_H,
     MONTHLY_NAME,
     SENSITIVITIES_NAME,
+    by_model_summary,
     read_backtest,
     run_backtest_to_disk,
 )
+from ercot_bess.backtest.engine import run_backtest
 from ercot_bess.backtest.schema import (
     SCENARIO,
     SCENARIO_CEILING,
@@ -38,6 +44,7 @@ from ercot_bess.forecast.build import write_forecasts
 from ercot_bess.forecast.schema import (
     FOLD_INDEX,
     MODEL,
+    MODEL_LEAR,
     MODEL_LIGHTGBM,
     PREDICTED,
     REALISED,
@@ -64,11 +71,7 @@ def _battery() -> BatteryConfig:
             initial_soc_frac=0.5,
             cycles_per_day_cap=None,
         ),
-        cost=CostSpec(
-            cycling_cost_per_mwh=0.0,
-            pack_cost_per_kwh=200.0,
-            cycle_life_at_80pct_dod=1000,
-        ),
+        cost=CostSpec(cycling_cost_per_mwh=0.0),
     )
 
 
@@ -135,8 +138,28 @@ def test_run_backtest_to_disk_writes_every_table(repo):
         ANNUALISED_NAME,
         CONCENTRATION_NAME,
         SENSITIVITIES_NAME,
+        BY_MODEL_NAME,
     ):
         assert (results_root / f"{name}.parquet").exists()
+
+
+def test_the_by_model_table_backtests_each_model_with_the_same_battery(tmp_path):
+    cfg = load_config().model_copy(update={"battery": _battery()})
+    forecasts, da_prices = _diurnal(10, 0)
+    # a second model whose forecast runs the day backwards, so it schedules very differently
+    inverted = forecasts.copy()
+    inverted[MODEL] = MODEL_LEAR
+    inverted[PREDICTED] = 60.0 - inverted[PREDICTED]
+    both = enforce_forecasts_schema(pd.concat([forecasts, inverted], ignore_index=True))
+
+    by_model = by_model_summary(both, da_prices, cfg).set_index("model")
+
+    for model in (MODEL_LIGHTGBM, MODEL_LEAR):
+        direct = run_backtest(both, da_prices, cfg, model)
+        ceiling = direct[direct[SCENARIO] == SCENARIO_CEILING]["profit_usd"].sum()
+        driven = direct[direct[SCENARIO] == SCENARIO_FORECAST_DRIVEN]["profit_usd"].sum()
+        assert by_model.loc[model, "capture_rate"] == pytest.approx(driven / ceiling)
+    assert by_model.loc[MODEL_LEAR, USD_PER_KW_YEAR] < by_model.loc[MODEL_LIGHTGBM, USD_PER_KW_YEAR]
 
 
 def test_backtest_table_survives_the_parquet_round_trip(repo):
@@ -156,6 +179,24 @@ def test_disk_backtest_keeps_the_ceiling_above_the_operator(repo):
         "profit_usd"
     ]
     assert (operator <= ceiling + TOL).all()
+
+
+def test_sensitivities_sweep_duration_with_and_without_the_cycle_limit(repo):
+    root, cfg = repo
+    spec = cfg.battery.battery.model_copy(update={"cycles_per_day_cap": 1.0})
+    limited = cfg.model_copy(update={"battery": cfg.battery.model_copy(update={"battery": spec})})
+    _, _, sensitivities = run_backtest_to_disk(limited, root, write=False)
+
+    # three durations, the limit and no limit, and both scenarios
+    assert len(sensitivities) == 3 * 2 * 2
+    assert set(sensitivities[DURATION_H]) == {1.0, 2.0, 4.0}
+    ceiling = sensitivities[sensitivities[SCENARIO] == SCENARIO_CEILING]
+    for _, group in ceiling.groupby(DURATION_H):
+        capped = group[group[CYCLES_PER_DAY_CAP] == 1.0]
+        free = group[group[CYCLES_PER_DAY_CAP].isna()]
+        # a limit can only take profit away from the perfect foresight ceiling
+        assert capped[USD_PER_KW_YEAR].iloc[0] <= free[USD_PER_KW_YEAR].iloc[0] + TOL
+        assert capped[CYCLES_PER_DAY].iloc[0] <= 1.0 + TOL
 
 
 def test_annualised_ceiling_lands_in_a_sane_range(repo):

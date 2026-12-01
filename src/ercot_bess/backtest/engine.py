@@ -22,6 +22,7 @@ from ..optimise import DispatchSchedule, optimise_dispatch
 from ..validate.schema import PRICE as REALISED_PRICE
 from .schema import (
     CAPTURE_RATE,
+    CEILING_MIN,
     DELIVERY_DATE as OUT_DELIVERY_DATE,
     EQUIV_FULL_CYCLES,
     PROFIT,
@@ -34,9 +35,6 @@ from .schema import (
 
 # day ahead prices clear hourly so each interval is one hour long
 DA_INTERVAL_HOURS = 1.0
-
-# below this a day's ceiling is treated as flat, so the capture ratio is left undefined
-_CEILING_MIN = 1e-9
 
 
 class RegimeError(ValueError):
@@ -90,7 +88,7 @@ def capture_rate(forecast_profit: float, ceiling_profit: float) -> float:
     A flat day has a ceiling at or below zero, so the ratio is left as NaN instead of
     dividing by zero, and the aggregates skip those days.
     """
-    if ceiling_profit > _CEILING_MIN:
+    if ceiling_profit > CEILING_MIN:
         return forecast_profit / ceiling_profit
     return float("nan")
 

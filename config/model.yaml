@@ -1,4 +1,6 @@
-# the same features the LEAR benchmark uses, so the comparison is fair
+# the model inputs. the price lags are the days the LEAR benchmark uses (Lago et al. 2021):
+# LightGBM sees each lag at the delivery hour, while LEAR reads every lag day across all 24 hours,
+# the delivery day's forecasts across all 24 hours, and weekday dummies
 features:
   price_lag_days: [1, 2, 3, 7]
   calendar:

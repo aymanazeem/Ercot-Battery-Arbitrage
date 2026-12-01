@@ -19,10 +19,16 @@ The backtest reports two numbers. The first is a perfect foresight ceiling, the 
 earn if it knew every price in advance. The second is what a forecast driven operator earns, choosing
 its schedule from a forecast and then living with the real prices. The gap between them is the cost of
 not seeing the future. The ratio between them is the capture rate, which is how the industry grades a
-battery operator. On this data the operator captures about 71 percent of the ceiling's total profit
-over the backtest, 1 January to 30 November 2025.
+battery operator. On this data the operator, scheduling from LightGBM's forecast, captures about 75
+percent of the ceiling's total profit over the backtest, 1 January to 30 November 2025, with the
+battery limited to one full cycle a day. Scheduling from my LEAR model, built to a published benchmark
+design, would capture about 92 percent instead, and even a naive forecast, the same hour a week
+earlier, about 81 percent.
 A capture rate near 100 percent is not a good sign, it usually means future prices have leaked into
-the test.
+the test. LEAR's 92 percent is not that: on the 1 percent of hours with the highest prices it misses by
+more than LightGBM does, which it could not if it were seeing the day's prices, and a test checks that
+its forecast ignores them. It earns more by picking the right hours, finding 78 percent of each day's
+two dearest hours against LightGBM's 63 percent.
 
 ## Why ERCOT, and why I built it
 
@@ -30,7 +36,7 @@ ERCOT is the most volatile large power market in the United States, and it has n
 a battery there earns almost all of its money from how far and how often prices swing inside a day. In
 this project's two years of data the average hub price is about 30 dollars per MWh. Yet day ahead
 prices spike past 2,000 dollars on the worst days, and real time prices past 4,900, and the ten best
-days alone carry about a sixth of the whole year of battery profit. Low average prices broken by a few
+days alone carry about 18 percent of the battery's perfect foresight profit over the backtest. Low average prices broken by a few
 big days is exactly the setting where a careless model does badly and careful work pays off.
 
 I built it to answer the capture rate question end to end, on real data. Batteries are the fastest
@@ -52,10 +58,14 @@ spike hard on the worst days, past 2,000 dollars in the day ahead market and pas
 That pattern, quiet prices broken by sharp peaks, is the whole reason a battery earns anything.
 
 **Forecast.** The forecast against what really happened for the chosen model, with the error scores
-above. The default model is off by about 12 dollars per MWh on average. Its error measured against a
-naive same hour last week guess is 0.86, so it makes about fourteen percent less error than that
-baseline. It only narrowly beats a simpler baseline, the average price for the same weekday and hour,
-which is off by about 12.1 dollars against its 11.9. The
+above. The default model, LightGBM, is off by about 12 dollars per MWh on average. Its error measured
+against a naive same hour last week guess is 0.86, so it makes about fourteen percent less error than
+that baseline. It only narrowly beats a simpler baseline, the average price for the same weekday and
+hour, which is off by about 12.1 dollars against its 11.9. LEAR does far better, off by about 7.7
+dollars, 0.56 of the naive error. LightGBM sees each earlier day's price only at the hour being
+forecast, while LEAR sees every earlier day's whole price curve and tames spikes before fitting. The
+gap probably reflects those choices more than trees against a linear model, though I have not yet
+given LightGBM LEAR's inputs to check. The
 line chart shows the predicted and the real prices for the latest delivery day, 30 November 2025. The
 forecast gets the overnight hours right, adds an early morning bump that did not happen, and sits 6 to
 21 dollars below the real prices from late morning through the evening peak.
@@ -63,17 +73,22 @@ forecast gets the overnight hours right, adds an early morning bump that did not
 **Dispatch.** The battery schedule for a chosen day. The top chart is the real price through the day,
 the middle chart is the charge and discharge power, and the bottom chart is the state of charge
 filling and emptying. The battery buys in the cheap hours and sells into the evening peak. The tab
-opens on a typical day, the one with the median profit, where the forecast driven operator earned 92
+opens on a typical day, the one with the median profit, where the forecast driven operator earned 66
 percent of what perfect foresight would have. Across the backtest, 1 January to 30 November 2025, the
-capture rate is about 71 percent, which is the headline.
+capture rate is about 75 percent, which is the headline.
 
-**Results.** The headline numbers. The table is annualised profit per kW of battery, swept across one,
-two, and four hour batteries, with and without a cycling cost, for both the ceiling and the forecast
-driven operator. A two hour battery earns about 39 dollars per kW year at the ceiling, and about 28 as
-a forecast driven operator. Longer batteries earn more, and a cycling cost trims the total sharply,
-far enough to wipe out the forecast driven profit. The two curves below plot cumulative profit against
-days ranked from best to worst, and both show the known result that a small share of days carry most
-of the year.
+**Results.** The headline numbers. The first table is annualised profit per kW of battery, swept
+across one, two, and four hour batteries, with the one cycle a day limit and without it, for both the
+ceiling and the forecast driven operator. A two hour battery limited to a cycle a day earns about 34
+dollars per kW year at the ceiling, and about 25 as a forecast driven operator. Without the limit it
+would earn about 39 and 28, by cycling about twice a day. Longer batteries earn more. The second table
+shows what the same battery earns when each forecast model drives it: about 31 dollars per kW year
+with LEAR, 27 with the naive forecast, 25 with LightGBM and 24 with the weekday and hour average. The
+naive forecast misses by more on average than LightGBM but earns more. A battery's profit depends on
+which hours it buys and sells in, and the naive forecast finds more of the day's two dearest hours,
+where the battery sells, 66 percent of them against LightGBM's 63 percent. The two curves below plot
+cumulative profit against days ranked from best to worst, and both show the known result that a small
+share of days carry much of the profit.
 
 ## How it fits together
 
@@ -140,22 +155,25 @@ for the day being predicted. A guard checks the publish time of every forecast v
 deadline for its delivery day, and stops the build if any came later, so training cannot cheat.
 
 **Forecasting tomorrow's prices.** Predicts the next day of prices. It trains a gradient boosted tree
-model and a published linear model that is a standard reference in the field, and it measures both
-against two simple baselines. The test walks forward through time, so every day is predicted using
+model and LEAR, a published linear benchmark ([Lago et al., 2021](https://doi.org/10.1016/j.apenergy.2021.116983)),
+and it measures both against two simple baselines. LEAR fits one LASSO regression for each hour, each
+seeing the whole price curve of earlier days, after a transformation that tames price spikes. Unlike
+the published version, it uses only the delivery day's forecasts and one training window. The test walks forward through time, so every day is predicted using
 only the data that existed before it, never a random split that would leak later prices backwards.
 
 **Scheduling the battery.** Given a day of prices and a battery, this finds the charge and discharge
 plan that earns the most. It is written as an exact optimisation, not a rule of thumb, so the answer is
 the true best plan for those prices. One rule stops the battery charging and discharging at the same
 time. Another makes the battery end each day at the same charge it started, so no day can look better
-by selling off a full battery it began with.
+by selling off a full battery it began with. A third limits it to one full cycle a day, the limit most
+battery warranties set.
 
 **Running the backtest.** Runs the optimiser across the history in the two ways that matter. The
 ceiling plan is solved on the real prices, which is the best anyone could have done while knowing the
 future. The forecast driven plan is solved on the forecast, then settled against the real prices, which
 is what a real operator would have earned. The distance between them is the cost of forecast error, and
 their ratio is the capture rate. One check refuses to run across two different market rule periods at
-once. Another refuses to accept a forecast driven profit above the ceiling.
+once, and the tests check that a forecast driven plan never earns more than the ceiling.
 
 **Serving the results.** A small read only web service returns the finished tables as data. It never
 calculates anything inside a request, it just serves what the pipeline already produced, so it stays
@@ -166,10 +184,15 @@ of battery dispatch, and the headline results without touching the code.
 
 ## Assumptions
 
-**The battery.** The default is a 1 MW battery that holds two hours of energy, with an 85 percent round
-trip efficiency split evenly across charging and discharging. It starts and ends each day at the same
-state of charge. Results are reported per unit of power so they scale to any size, and the results view
-also runs a one hour and a four hour battery for comparison.
+**The battery.** The default is a 1 MW battery that holds two hours of energy, close to the 1.83 hour
+average of ERCOT's batteries at the end of 2025 ([Potomac Economics, 2025 State of the Market Report](https://potomaceconomics.com/wp-content/uploads/2026/06/2025-State-of-the-Market-Report-for-ERCOT.pdf)).
+Its 85 percent round trip efficiency, split evenly across charging and discharging, is NREL's figure
+([Cole and Karmakar, 2023](https://docs.nlr.gov/docs/fy23osti/85332.pdf)). It cycles at most once a
+day, because "most warranties limit the user to one full 100% DOD equivalent cycle per day" ([US DOE,
+2022](https://www.energy.gov/sites/default/files/2022-09/2022%20Grid%20Energy%20Storage%20Technology%20Cost%20and%20Performance%20Assessment.pdf)).
+It starts and ends each day half full. Results are reported per unit of power so they scale to any
+size, and the results view also runs a one hour and a four hour battery, and every battery without
+the cycle limit, for comparison.
 
 **The market and the horizon.** The arbitrage backtest uses day ahead hourly prices. Day ahead clears
 once a day, which keeps the framing simple. Forecast the next day, schedule against the forecast, then
@@ -185,8 +208,9 @@ refuses to blend two periods into a single result without saying so.
 
 **Limits.** The battery is treated as a price taker that does not move the market, which is fair for a
 small asset. The ceiling assumes perfect foresight and perfect dispatch, which is why it is a ceiling
-and not a plan. Efficiency is a single constant. Battery ageing is reported rather than charged against
-the headline profit. Ancillary service income is left out. Each day is scheduled on its own, with no
+and not a plan. Efficiency is a single constant. Battery wear is held back by the one cycle a day limit
+rather than charged as a cost, and the slow loss of capacity over a battery's life is left out.
+Ancillary service income is left out. Each day is scheduled on its own, with no
 carrying of energy across midnight. The two daylight saving change days each year, which run twenty
 three and twenty five hours rather than a clean twenty four, are left out of the backtest. Each of
 these is stated plainly so the numbers are read for what they are.
@@ -280,6 +304,14 @@ be changed in one place.
   stay on the machine that downloads them. [docs/decisions.md](docs/decisions.md) explains why.
 - ERCOT's day-ahead timeline, bids and offers due by 10:00 on the day before delivery:
   [ERCOT, Day-Ahead Market Operations](https://www.ercot.com/files/docs/2025/08/22/2026_08-Day-Ahead-Market-Operations.pdf).
+- The LEAR benchmark: Lago, Marcjasz, De Schutter and Weron, [Forecasting day-ahead electricity
+  prices: a review of state-of-the-art algorithms, best practices and an open-access benchmark](https://doi.org/10.1016/j.apenergy.2021.116983),
+  Applied Energy, 2021.
+- Battery round trip efficiency, 85 percent: NREL, [Cost Projections for Utility-Scale Battery
+  Storage: 2023 Update](https://docs.nlr.gov/docs/fy23osti/85332.pdf).
+- One cycle a day: US DOE, [2022 Grid Energy Storage Technology Cost and Performance Assessment](https://www.energy.gov/sites/default/files/2022-09/2022%20Grid%20Energy%20Storage%20Technology%20Cost%20and%20Performance%20Assessment.pdf).
+- The average duration of ERCOT's batteries, 1.83 hours at the end of 2025: Potomac Economics,
+  [2025 State of the Market Report for the ERCOT Electricity Markets](https://potomaceconomics.com/wp-content/uploads/2026/06/2025-State-of-the-Market-Report-for-ERCOT.pdf).
 
 ## Refreshing the data
 

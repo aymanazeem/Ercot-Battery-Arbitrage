@@ -19,6 +19,9 @@ CAPTURE_RATE = "capture_rate"
 SCENARIO_CEILING = "ceiling"
 SCENARIO_FORECAST_DRIVEN = "forecast_driven"
 
+# at or below this ceiling profit a day or period counts as flat, so its capture is undefined
+CEILING_MIN = 1e-9
+
 # the delivery day is a tz naive local midnight so it matches the forecasts table join key
 _BACKTEST_DTYPES = {
     DELIVERY_DATE: "datetime64[ns]",

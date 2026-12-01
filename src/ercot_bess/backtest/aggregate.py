@@ -14,10 +14,13 @@ import pandas as pd
 from ..config import BatteryConfig
 from .schema import (
     CAPTURE_RATE,
+    CEILING_MIN,
     DELIVERY_DATE,
     EQUIV_FULL_CYCLES,
     PROFIT,
     SCENARIO,
+    SCENARIO_CEILING,
+    SCENARIO_FORECAST_DRIVEN,
     SETTLEMENT_POINT,
 )
 
@@ -32,12 +35,16 @@ DAY_SHARE = "day_share"
 CUMULATIVE_PROFIT = "cumulative_profit_usd"
 CUMULATIVE_SHARE = "cumulative_share"
 
+# temporary column holding the ceiling profit while the capture rate is formed
+_CEILING_PROFIT = "_ceiling_profit"
+
 
 def summarise_by_period(backtest: pd.DataFrame, freq: str) -> pd.DataFrame:
-    """Total profit and cycles and mean capture per settlement point, scenario, and period.
+    """Total profit and cycles, and the capture rate, per settlement point, scenario, and period.
 
-    The capture mean skips the undefined days so a flat day does not drag the average, and
-    the ceiling rows aggregate to a missing capture rather than a made up number.
+    The capture rate is the operator's total profit over the ceiling's total profit for the
+    period, so a day counts in proportion to what it could earn. An average of daily ratios
+    would weigh a quiet day as much as a volatile one. The ceiling rows carry a missing capture.
     """
     frame = backtest.copy()
     frame[PERIOD] = frame[DELIVERY_DATE].dt.to_period(freq).dt.to_timestamp()
@@ -45,10 +52,18 @@ def summarise_by_period(backtest: pd.DataFrame, freq: str) -> pd.DataFrame:
     summary = grouped.agg(
         profit_usd=(PROFIT, "sum"),
         equiv_full_cycles=(EQUIV_FULL_CYCLES, "sum"),
-        capture_rate=(CAPTURE_RATE, "mean"),
         n_days=(PROFIT, "size"),
     ).reset_index()
-    return summary
+    ceiling = summary.loc[summary[SCENARIO] == SCENARIO_CEILING, [SETTLEMENT_POINT, PERIOD, PROFIT]]
+    summary = summary.merge(
+        ceiling.rename(columns={PROFIT: _CEILING_PROFIT}), on=[SETTLEMENT_POINT, PERIOD], how="left"
+    )
+    ceiling_profit = summary[_CEILING_PROFIT].where(summary[_CEILING_PROFIT] > CEILING_MIN)
+    operator = summary[SCENARIO] == SCENARIO_FORECAST_DRIVEN
+    summary[CAPTURE_RATE] = (summary[PROFIT] / ceiling_profit).where(operator)
+    return summary[
+        [SETTLEMENT_POINT, SCENARIO, PERIOD, PROFIT, EQUIV_FULL_CYCLES, CAPTURE_RATE, N_DAYS]
+    ]
 
 
 def monthly_summary(backtest: pd.DataFrame) -> pd.DataFrame:

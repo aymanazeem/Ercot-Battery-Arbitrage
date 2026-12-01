@@ -31,8 +31,9 @@ def test_load_config_returns_populated_typed_objects():
 
     assert cfg.battery.battery.power_mw == 1.0
     assert cfg.battery.battery.round_trip_efficiency == 0.85
-    assert cfg.battery.battery.cycles_per_day_cap is None
-    assert isinstance(cfg.battery.cost.cycle_life_at_80pct_dod, int)
+    # the headline battery runs at most one full cycle a day, as most warranties allow
+    assert cfg.battery.battery.cycles_per_day_cap == 1.0
+    assert cfg.battery.cost.cycling_cost_per_mwh == 0.0
 
     assert cfg.market.market.primary_settlement_point == "HB_HUBAVG"
     assert cfg.market.market.day_ahead_bid_deadline == time(10, 0)

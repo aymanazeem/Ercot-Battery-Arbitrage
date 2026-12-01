@@ -3,8 +3,9 @@
 Synthetic per day fetchers write raw partitions through the real raw store, then the pipeline
 builds the processed tables, the feature matrix, the forecasts, and the backtest. A second test
 takes one source offline after the raw history exists and checks the run is logged, skipped, and
-still produces the downstream tables. The window is a summer month so there is no daylight saving
-change to break the interval spacing checks, and the calibration is shrunk so the run stays quick.
+still produces the downstream tables. The window sits between the spring and autumn clock changes,
+so every synthetic day has 24 hours. It is just long enough for LEAR, which needs more than 152
+training days, and the backtest is a few days so the run stays quick.
 """
 
 import logging
@@ -24,8 +25,8 @@ pytestmark = pytest.mark.api
 
 _HUBS = ["HB_HUBAVG", "HB_WEST"]
 _ZONES = ["coast", "east", "far_west", "north", "north_central", "south_central", "southern", "west"]
-_START = date(2024, 6, 1)
-_END = date(2024, 7, 20)
+_START = date(2024, 3, 11)
+_END = date(2024, 8, 29)
 _TZ = "America/Chicago"
 
 
@@ -105,15 +106,14 @@ def _fakes() -> dict:
 
 
 def _small_config():
-    # LEAR fits one LassoLarsIC per delivery hour and needs more training days than features,
-    # so the window matches the forecast integration test, the known good small size.
+    # LEAR fits one LASSO per delivery hour on 151 inputs and needs more training days than that
     cfg = load_config()
-    cfg.model.calibration.min_train_days = 35
-    cfg.model.calibration.window_days = 35
+    cfg.model.calibration.min_train_days = 160
+    cfg.model.calibration.window_days = 400
     cfg.model.calibration.recalibrate_every_days = 1
-    # the matrix starts on 8 June after the lag warm up, so 13 July has 35 days before it
+    # the matrix starts on 18 March after the lag warm up, so 25 August has 160 days before it
     cfg.data.window = Window(
-        data_start=_START, data_end=_END, backtest_start=date(2024, 7, 13), backtest_end=_END
+        data_start=_START, data_end=_END, backtest_start=date(2024, 8, 25), backtest_end=_END
     )
     return cfg
 

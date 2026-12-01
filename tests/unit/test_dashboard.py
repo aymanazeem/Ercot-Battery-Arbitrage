@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 
 from ercot_bess.backtest.aggregate import CUMULATIVE_SHARE, DAY_SHARE, USD_PER_KW_YEAR
+from ercot_bess.backtest.build import CYCLES_PER_DAY, CYCLES_PER_DAY_CAP
 from ercot_bess.backtest.engine import DA_INTERVAL_HOURS
 from ercot_bess.backtest.schema import (
     CAPTURE_RATE,
@@ -274,10 +275,11 @@ def _sensitivities() -> pd.DataFrame:
         {
             SETTLEMENT_POINT: _POINT,
             views.DURATION_H: duration,
-            views.CYCLING_COST: 0.0,
+            CYCLES_PER_DAY_CAP: 1.0,
             SCENARIO: SCENARIO_CEILING,
             "n_days": 30,
             USD_PER_KW_YEAR: duration * 10.0,
+            CYCLES_PER_DAY: 1.0,
         }
         for duration in (1.0, 2.0, 4.0)
     ]
@@ -288,6 +290,34 @@ def test_annualised_by_duration_keeps_only_the_point_and_the_stored_values():
     table = views.annualised_by_duration(_sensitivities(), _POINT)
     assert list(table[views.DURATION_H].to_numpy()) == [1.0, 2.0, 4.0]
     assert list(table[USD_PER_KW_YEAR].to_numpy()) == [10.0, 20.0, 40.0]
+    assert list(table[views.CYCLE_LIMIT]) == ["1 cycle a day"] * 3
+    assert list(table[CYCLES_PER_DAY]) == [1.0] * 3
+
+
+def test_annualised_by_duration_lists_the_limited_battery_before_the_unlimited_one():
+    limited = _sensitivities().iloc[[1]]
+    unlimited = limited.assign(
+        **{CYCLES_PER_DAY_CAP: float("nan"), USD_PER_KW_YEAR: 33.0, CYCLES_PER_DAY: 1.9}
+    )
+    table = views.annualised_by_duration(pd.concat([unlimited, limited]), _POINT)
+    assert list(table[views.CYCLE_LIMIT]) == ["1 cycle a day", "no limit"]
+    assert list(table[USD_PER_KW_YEAR]) == [20.0, 33.0]
+    assert list(table[CYCLES_PER_DAY]) == [1.0, 1.9]
+
+
+def test_earnings_by_model_lists_the_most_profitable_model_first():
+    by_model = pd.DataFrame(
+        {
+            SETTLEMENT_POINT: [_POINT, _POINT, "HB_WEST"],
+            MODEL: [MODEL_LIGHTGBM, MODEL_LEAR, MODEL_LEAR],
+            "n_days": [30, 30, 30],
+            USD_PER_KW_YEAR: [25.0, 28.0, 99.0],
+            CAPTURE_RATE: [0.75, 0.83, 0.9],
+        }
+    )
+    table = views.earnings_by_model(by_model, _POINT)
+    assert list(table[MODEL]) == [MODEL_LEAR, MODEL_LIGHTGBM]
+    assert list(table[USD_PER_KW_YEAR]) == [28.0, 25.0]
 
 
 def _concentration() -> pd.DataFrame:

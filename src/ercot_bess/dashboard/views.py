@@ -15,6 +15,7 @@ from dataclasses import dataclass
 import pandas as pd
 
 from ..backtest.aggregate import CUMULATIVE_SHARE, DAY_SHARE, USD_PER_KW_YEAR
+from ..backtest.build import CYCLES_PER_DAY, CYCLES_PER_DAY_CAP, DURATION_H
 from ..backtest.engine import DA_INTERVAL_HOURS
 from ..backtest.schema import CAPTURE_RATE, PROFIT, SCENARIO, SCENARIO_FORECAST_DRIVEN
 from ..config import BatteryConfig
@@ -40,9 +41,8 @@ CHARGE_MW = "charge_mw"
 DISCHARGE_MW = "discharge_mw"
 SOE_MWH = "soe_mwh"
 
-# columns of the stored sensitivities table the backtest wrote, referenced not redefined
-DURATION_H = "duration_h"
-CYCLING_COST = "cycling_cost_per_mwh"
+# the readable cycle limit column the results table shows in place of the stored cap
+CYCLE_LIMIT = "cycle_limit"
 
 
 def available_models(forecasts: pd.DataFrame) -> list[str]:
@@ -253,14 +253,33 @@ def dispatch_summary(
 def annualised_by_duration(sensitivities: pd.DataFrame, settlement_point: str) -> pd.DataFrame:
     """Annualised profit per kW year across the duration sweep for one settlement point.
 
-    The stored sensitivities reduced to one location and kept in the stored unit, so each cell
-    is the value the backtest wrote and not a re derived one.
+    The stored sensitivities reduced to one location and kept in the stored unit, so each profit
+    is the value the backtest wrote and not a re derived one. The cycle cap is shown as a label,
+    with the limited battery before the unlimited one.
     """
     rows = sensitivities[sensitivities[SETTLEMENT_POINT] == settlement_point]
-    kept = rows[[DURATION_H, CYCLING_COST, SCENARIO, USD_PER_KW_YEAR]]
-    return kept.sort_values(
-        [SCENARIO, DURATION_H, CYCLING_COST], kind="stable"
+    ordered = rows.sort_values(
+        [SCENARIO, DURATION_H, CYCLES_PER_DAY_CAP], kind="stable", na_position="last"
     ).reset_index(drop=True)
+    labels = ordered[CYCLES_PER_DAY_CAP].map(
+        lambda cap: "no limit" if pd.isna(cap) else f"{cap:g} cycle a day"
+    )
+    return pd.DataFrame(
+        {
+            DURATION_H: ordered[DURATION_H],
+            CYCLE_LIMIT: labels,
+            SCENARIO: ordered[SCENARIO],
+            USD_PER_KW_YEAR: ordered[USD_PER_KW_YEAR],
+            CYCLES_PER_DAY: ordered[CYCLES_PER_DAY],
+        }
+    )
+
+
+def earnings_by_model(by_model: pd.DataFrame, settlement_point: str) -> pd.DataFrame:
+    """Per kW year profit and capture for each forecast model, the most profitable first."""
+    rows = by_model[by_model[SETTLEMENT_POINT] == settlement_point]
+    kept = rows[[MODEL, USD_PER_KW_YEAR, CAPTURE_RATE]]
+    return kept.sort_values(USD_PER_KW_YEAR, ascending=False, kind="stable").reset_index(drop=True)
 
 
 def concentration_curve(
