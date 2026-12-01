@@ -41,6 +41,8 @@ from ercot_bess.features.schema import DELIVERY_DATE, HOUR_OF_DAY
 from ercot_bess.forecast.build import write_forecasts, write_metrics
 from ercot_bess.forecast.schema import (
     ALL_HOURS,
+    CHEAPEST_FOUND,
+    DEAREST_FOUND,
     FOLD_INDEX,
     MAE,
     MODEL,
@@ -204,6 +206,8 @@ def _seed(root: Path, forecasts: pd.DataFrame | None = None) -> None:
             N_DAYS: [30],
             USD_PER_KW_YEAR: [25.0],
             CAPTURE_RATE: [_CAPTURE],
+            DEAREST_FOUND: [0.6],
+            CHEAPEST_FOUND: [0.5],
         }
     )
     write_summary(by_model, results_root, BY_MODEL_NAME)

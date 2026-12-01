@@ -92,16 +92,18 @@ Prices and forecasts pass through the asinh transformation after centring on the
 
 **Why.** Choosing the headline model because it did best in the backtest would choose on the test period itself and flatter the result. A fair choice needs a validation period before the backtest, and the data window is too short to give one alongside a year of training.
 
-**Evidence.** With the same battery, limited to one cycle a day, the operator earns per kW-year:
+**Evidence.** With the same battery, limited to one cycle a day, each forecast gives:
 
-| Forecast | $/kW-year | Capture |
-|---|---|---|
-| LEAR | 31.17 | 92.4% |
-| Naive, the same hour a week earlier | 27.15 | 80.5% |
-| LightGBM, the headline | 25.26 | 74.9% |
-| Average for the same weekday and hour | 23.77 | 70.5% |
+| Forecast | $/kW-year | Capture | Dearest two hours found | Cheapest two hours found |
+|---|---|---|---|---|
+| LEAR | 31.17 | 92.4% | 78.0% | 59.3% |
+| Naive, the same hour a week earlier | 27.15 | 80.5% | 66.1% | 46.2% |
+| LightGBM, the headline | 25.26 | 74.9% | 62.5% | 52.4% |
+| Average for the same weekday and hour | 23.77 | 70.5% | 58.1% | 39.8% |
 
-The ranking differs from the forecast errors: the naive forecast has the largest mean error but earns more than LightGBM. A battery's profit depends on which hours it buys and sells in, not on the size of the average miss. The naive forecast ranks a day's hours less well overall than LightGBM, and finds fewer of the two cheapest hours (46% against 52%), but it finds more of the two dearest hours, where the battery sells: 66% against 63%. LEAR finds 78% of the dearest and 59% of the cheapest.
+The ranking differs from the forecast errors: the naive forecast has the largest mean error but earns more than LightGBM. A battery's profit depends on which hours it buys and sells in, not on the size of the average miss, so the backtest also scores each forecast on finding them. "Dearest two hours found" is the share of each day's two highest real prices that the forecast also ranked among its two highest, two being the battery's duration in hours; "cheapest" is the same for the two lowest. The naive forecast finds fewer of the cheapest hours than LightGBM but more of the dearest, where the battery sells. LEAR finds the most of both.
+
+A capture rate as high as LEAR's can be a sign that real prices leaked into the forecast. I found no sign of that. The feature build refuses any load or weather forecast published after the bid deadline. The newest prices any model sees are those for the day before delivery, which ERCOT posts by 13:30 two days before delivery; the configuration refuses a price lag shorter than one day. And a test checks that changing the delivery day's real prices leaves LEAR's forecast unchanged.
 
 **Trade-offs.** The headline understates what a better forecast earns, by a wide margin. The table makes the difference visible, and the README says so beside the headline.
 

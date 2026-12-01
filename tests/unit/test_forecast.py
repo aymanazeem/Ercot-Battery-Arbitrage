@@ -26,10 +26,12 @@ from ercot_bess.forecast.evaluate import (
     evaluate,
     walk_forward_folds,
 )
-from ercot_bess.forecast.metrics import build_metrics, mae, smape
+from ercot_bess.forecast.metrics import build_metrics, hour_picking, mae, smape
 from ercot_bess.forecast.models import AsinhMedianScaler, LearPerHour, NaiveWeek, SeasonalDow
 from ercot_bess.forecast.schema import (
     ALL_HOURS,
+    CHEAPEST_FOUND,
+    DEAREST_FOUND,
     FORECASTS_COLUMNS,
     MAE,
     METRICS_COLUMNS,
@@ -39,6 +41,8 @@ from ercot_bess.forecast.schema import (
     MODEL_NAIVE_WEEK,
     MODEL_SEASONAL_DOW,
     N_OBS,
+    PREDICTED,
+    REALISED,
     REL_MAE,
 )
 
@@ -146,6 +150,67 @@ def test_mae_is_the_mean_absolute_error():
     predicted = np.array([2.0, 4.0, 6.0])
     realised = np.array([1.0, 2.0, 3.0])
     assert mae(predicted, realised) == pytest.approx(2.0)
+
+
+def _picking_frame() -> pd.DataFrame:
+    """Two days of five hours: LightGBM's forecast against the real prices, and a perfect one."""
+    realised = [10.0, 50.0, 40.0, 5.0, 20.0]
+    # day one finds both dearest hours but only one of the two cheapest; day two puts its peak
+    # at hour 0, which really cost 10, so it finds one of the dearest and one of the cheapest
+    days = {
+        pd.Timestamp("2025-01-01"): [30.0, 50.0, 40.0, 5.0, 20.0],
+        pd.Timestamp("2025-01-02"): [50.0, 10.0, 40.0, 5.0, 20.0],
+    }
+    rows = [
+        {
+            MODEL: model,
+            SETTLEMENT_POINT: _PRIMARY,
+            DELIVERY_DATE: day,
+            HOUR_OF_DAY: hour,
+            PREDICTED: realised[hour] if model == MODEL_LEAR else predicted[hour],
+            REALISED: realised[hour],
+        }
+        for model in (MODEL_LIGHTGBM, MODEL_LEAR)
+        for day, predicted in days.items()
+        for hour in range(len(realised))
+    ]
+    return pd.DataFrame(rows)
+
+
+def test_hour_picking_counts_the_dearest_and_cheapest_hours_the_forecast_found():
+    scores = hour_picking(_picking_frame(), hours=2).set_index(MODEL)
+
+    assert scores.loc[MODEL_LIGHTGBM, DEAREST_FOUND] == pytest.approx(3 / 4)
+    assert scores.loc[MODEL_LIGHTGBM, CHEAPEST_FOUND] == pytest.approx(2 / 4)
+    assert scores.loc[MODEL_LEAR, [DEAREST_FOUND, CHEAPEST_FOUND]].tolist() == [1.0, 1.0]
+
+
+def test_hour_picking_scores_as_many_hours_as_asked():
+    # one hour a day: day one finds the 50 and the 5, day two misses the 50 but finds the 5
+    scores = hour_picking(_picking_frame(), hours=1).set_index(MODEL)
+
+    assert scores.loc[MODEL_LIGHTGBM, DEAREST_FOUND] == pytest.approx(1 / 2)
+    assert scores.loc[MODEL_LIGHTGBM, CHEAPEST_FOUND] == pytest.approx(1.0)
+
+
+def test_hour_picking_breaks_ties_towards_the_earlier_hour():
+    rows = [
+        {
+            MODEL: MODEL_LIGHTGBM,
+            SETTLEMENT_POINT: _PRIMARY,
+            DELIVERY_DATE: pd.Timestamp("2025-01-01"),
+            HOUR_OF_DAY: hour,
+            # a flat forecast ties every hour, so hours 0 and 1 count as its dearest pair
+            PREDICTED: 30.0,
+            REALISED: real,
+        }
+        for hour, real in enumerate([90.0, 80.0, 10.0, 20.0])
+    ]
+    # the rows arrive latest hour first, so the tie rule cannot lean on the input order
+    scores = hour_picking(pd.DataFrame(rows[::-1]), hours=2).set_index(MODEL)
+
+    assert scores.loc[MODEL_LIGHTGBM, DEAREST_FOUND] == pytest.approx(1.0)
+    assert scores.loc[MODEL_LIGHTGBM, CHEAPEST_FOUND] == pytest.approx(0.0)
 
 
 def test_smape_is_zero_when_exact_and_two_hundred_when_opposite():

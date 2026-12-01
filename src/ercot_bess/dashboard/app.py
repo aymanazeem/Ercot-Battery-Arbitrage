@@ -17,6 +17,7 @@ import pandas as pd
 import streamlit as st
 
 from ercot_bess.backtest.aggregate import DAY_SHARE
+from ercot_bess.backtest.build import picked_hours
 from ercot_bess.backtest.schema import (
     CAPTURE_RATE,
     PROFIT,
@@ -186,9 +187,13 @@ def _render_results(data: DashboardData, cfg: Config, point: str) -> None:
     if by_model is not None and not by_model.empty:
         st.markdown("What the same battery earns when each forecast model drives it")
         st.dataframe(by_model)
+        hours = picked_hours(cfg.battery)
         st.caption(
             f"{MODEL_LIGHTGBM} drives the headline operator, chosen before the backtest; the "
-            "other rows show what each forecast would have earned with the same battery."
+            "other rows show what each forecast would have earned with the same battery. "
+            f"dearest hours found is the share of each day's {hours} highest prices that the "
+            f"forecast also ranked among its {hours} highest, and cheapest hours found the same "
+            f"for the {hours} lowest."
         )
     for scenario, label in _SCENARIO_LABELS:
         curve = views.concentration_curve(concentration, point, scenario)

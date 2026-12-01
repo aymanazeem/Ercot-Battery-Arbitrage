@@ -116,6 +116,17 @@ class FeaturesSpec(_Strict):
     calendar: list[str]
     exogenous: list[str]
 
+    @model_validator(mode="after")
+    def _prices_known_by_the_deadline(self) -> FeaturesSpec:
+        # day-ahead prices for the day before delivery are posted two days before it, well
+        # ahead of the bid deadline, but the delivery day's own prices come after it
+        if any(lag < 1 for lag in self.price_lag_days):
+            raise ValueError(
+                f"price lags {self.price_lag_days} must each be at least 1 day, since the "
+                "delivery day's own prices are published after the bid deadline"
+            )
+        return self
+
 
 class CalibrationSpec(_Strict):
     window_days: int

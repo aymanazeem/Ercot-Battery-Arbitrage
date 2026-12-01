@@ -26,6 +26,8 @@ from ercot_bess.config import load_config
 from ercot_bess.dashboard import views
 from ercot_bess.forecast.schema import (
     ALL_HOURS,
+    CHEAPEST_FOUND,
+    DEAREST_FOUND,
     MAE,
     MODEL,
     MODEL_LEAR,
@@ -313,11 +315,15 @@ def test_earnings_by_model_lists_the_most_profitable_model_first():
             "n_days": [30, 30, 30],
             USD_PER_KW_YEAR: [25.0, 28.0, 99.0],
             CAPTURE_RATE: [0.75, 0.83, 0.9],
+            DEAREST_FOUND: [0.6, 0.8, 0.9],
+            CHEAPEST_FOUND: [0.5, 0.6, 0.7],
         }
     )
     table = views.earnings_by_model(by_model, _POINT)
     assert list(table[MODEL]) == [MODEL_LEAR, MODEL_LIGHTGBM]
     assert list(table[USD_PER_KW_YEAR]) == [28.0, 25.0]
+    assert list(table[DEAREST_FOUND]) == [0.8, 0.6]
+    assert list(table.columns[-2:]) == [DEAREST_FOUND, CHEAPEST_FOUND]
 
 
 def _concentration() -> pd.DataFrame:

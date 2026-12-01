@@ -25,10 +25,11 @@ battery limited to one full cycle a day. Scheduling from my LEAR model, built to
 design, would capture about 92 percent instead, and even a naive forecast, the same hour a week
 earlier, about 81 percent.
 A capture rate near 100 percent is not a good sign, it usually means future prices have leaked into
-the test. LEAR's 92 percent is not that: on the 1 percent of hours with the highest prices it misses by
-more than LightGBM does, which it could not if it were seeing the day's prices, and a test checks that
-its forecast ignores them. It earns more by picking the right hours, finding 78 percent of each day's
-two dearest hours against LightGBM's 63 percent.
+the test. I found no sign of that behind LEAR's 92 percent: its newest prices are a day older than the
+day it forecasts, its load and weather inputs were all published before the bid deadline, and a test
+checks that changing the delivery day's real prices leaves its forecast unchanged. It earns more by
+picking the right hours, finding 78.0 percent of each day's two dearest hours against LightGBM's 62.5
+percent.
 
 ## Why ERCOT, and why I built it
 
@@ -85,10 +86,11 @@ would earn about 39 and 28, by cycling about twice a day. Longer batteries earn 
 shows what the same battery earns when each forecast model drives it: about 31 dollars per kW year
 with LEAR, 27 with the naive forecast, 25 with LightGBM and 24 with the weekday and hour average. The
 naive forecast misses by more on average than LightGBM but earns more. A battery's profit depends on
-which hours it buys and sells in, and the naive forecast finds more of the day's two dearest hours,
-where the battery sells, 66 percent of them against LightGBM's 63 percent. The two curves below plot
-cumulative profit against days ranked from best to worst, and both show the known result that a small
-share of days carry much of the profit.
+which hours it buys and sells in, so the table also shows how often each forecast found the day's two
+dearest and two cheapest hours. The naive forecast finds more of the dearest hours, where the battery
+sells, 66.1 percent of them against LightGBM's 62.5 percent. The two curves below plot cumulative
+profit against days ranked from best to worst, and both show the known result that a small share of
+days carry much of the profit.
 
 ## How it fits together
 

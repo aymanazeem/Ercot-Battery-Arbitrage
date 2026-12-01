@@ -78,6 +78,17 @@ def test_a_bid_deadline_inside_the_clock_change_hours_is_rejected(tmp_path):
         load_config(tmp_path)
 
 
+def test_a_same_day_price_lag_is_rejected(tmp_path):
+    for name in _CONFIG_FILES:
+        (tmp_path / name).write_text((_REPO_ROOT / "config" / name).read_text())
+
+    model = tmp_path / "model.yaml"
+    model.write_text(model.read_text().replace("price_lag_days: [1, 2, 3, 7]", "price_lag_days: [0, 1]"))
+
+    with pytest.raises(ValidationError, match="at least 1 day"):
+        load_config(tmp_path)
+
+
 def test_window_span_defaults_to_the_data_window_and_takes_narrower_days():
     window = load_config().data.window
     # an open span is the whole configured window, so a refresh never pulls a stray recent day
